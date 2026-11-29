@@ -11,7 +11,7 @@ A [Herdr](https://herdr.dev) layout for running many coding agents on several co
 - **Blender** (`Ctrl+Shift+B`): watch the 3D viewport beside the terminal. Inspect objects, dimensions, geometry, materials and modifiers; see what changed between snapshots and, optionally, which MCP commands ran.
 - **Resources** (`Ctrl+Shift+M`): CPU with its recent history, temperatures, memory and swap, GPUs and drives, for this computer and every one it's connected to: Linux, macOS and Windows. It reads them only while it's open, using what each system already has (`nvidia-smi` too, if it's there).
 - **44 characters.** Each agent gets one and keeps it, on its sidebar row, its tab and in the Grid.
-- **One bar for everything:** Asks, Files, Changes, To-do, Timeline, an agents graph, PR review, usage and resources, in groups at the right end that shrink to icons when the tabs need room.
+- **One bar for everything:** Asks, Files, Changes, To-do, Timeline, an agents graph, PR review, usage and resources, in groups at the right end that shrink to icons when the tabs need room, and scroll sideways when the window is too narrow for them all.
 - **A sidebar that reads cleanly:** Over9k's, with rows that show what fits whole.
 - **Help & options** in the sidebar's footer: a guide, your keys, and four options.
 

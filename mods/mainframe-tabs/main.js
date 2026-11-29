@@ -101,6 +101,8 @@ export default class Tabs extends View {
     this.mode = localStorage.getItem("screenMode") ?? (this.screen() === "tab" ? "tab" : "chat");
     this.viewSet = null; // our last select in the "view" stack: { want, at }
     this.size = null; // the bar's size, once laid out
+    this.toolsW = null; // the tool buttons' own width (px as written), once laid out: see render
+    this.zoneW = null; // the width their scroll area got
     // The Asks engine (from tabs-asks): finds agents' questions while the panel is closed.
     this.engine = new Engine();
     if (checking()) { this.engine.tick = () => {}; return; } // herdr-app check: no terminal reads or classifier calls
@@ -212,7 +214,8 @@ export default class Tabs extends View {
     const mode = options().toolbar;
     if (mode === "labels") return 0;
     if (mode === "icons") return groups.length;
-    const W = this.size?.width;
+    // on_size_change reports window px; the sums below are px as written (zoom 1).
+    const W = this.size?.width / (settings().zoom || 1);
     if (!W) return 0;
     const wide = (b) => 16 + 14 + 5 + textW(b.label) + (b.badge ? 40 : 0) + (b.live ? 10 : 0) + 3, narrow = (b) => 14 + 14 + (b.badge ? 40 : 0) + (b.live ? 10 : 0) + 3;
     const fixed = 20 + 29 + groups.length * 14 + (windowButtons ? 3 * 29 + 14 : 0); // padding, +, rules, window buttons
@@ -388,6 +391,12 @@ export default class Tabs extends View {
       .when(Boolean(b.badge), el => el.child(b.badge))
       .tooltip(compact ? `${b.label}: ${b.tip}` : b.tip);
     const rule = () => div().w(1).h(16).mx(5).flex_none().bg(t.border);
+    // The tool buttons' width: measured once laid out (the "tools" row reports it), estimated by
+    // toolbarLevel's sums until then.
+    const toolsW = this.toolsW ?? groups.reduce((sum, g, i) => sum + 11 + 3 + g.reduce((a, b) => {
+      const extra = (b.badge ? 40 : 0) + (b.live ? 10 : 0);
+      return a + 3 + (i >= groups.length - level ? 14 + 14 + extra : 16 + 14 + 5 + textW(b.label) + extra);
+    }, 0), 0);
     return h_flex().id("bar").size_full().min_w(0).px(10).pl(lightsPadding).gap(3).items_center().bg(t.chrome).border_b(1).border_color(t.border)
       .on_size_change((size, cx) => { this.size = size; cx.notify(); })
       .on_mouse_up("left", () => { this.pressed = null; })
@@ -400,8 +409,21 @@ export default class Tabs extends View {
       .child(div().id("tab-zone").flex_1().min_w(150).h_full().overflow_hidden()
         .child(h_flex().id("tab-scroll").size_full().items_center().gap(3).overflow_x_scrollbar().children(shown.map(item))
           .child(button("tab-new", "+", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 })).tooltip(`New terminal or agent${keyHint("tab.new")}`))))
-      .child(h_flex().id("tools").flex_shrink(1).min_w(0).overflow_hidden().h_full().gap(3).items_center()
-        .children(groups.flatMap((g, i) => [rule(), ...g.map(b => toolButton(b, i >= groups.length - level))])))
+      // The tools scroll sideways when the window is too narrow for them all, even as icons. A
+      // scroll area takes all the width its parent has, so it sits in a box set to the buttons'
+      // own width (measured from the "tools" row inside it), which flex shrinks only when the
+      // bar has no more room. While they overflow, the wheel over them scrolls them and doesn't
+      // switch tabs (the bar's wheel, above).
+      .child(div().id("tools-zone").w(toolsW).flex_shrink(1).min_w(0).h_full().overflow_hidden()
+        .on_size_change((size) => { this.zoneW = size.width / (settings().zoom || 1); })
+        .on_scroll_wheel((_e, cx) => { if (this.toolsW - (this.zoneW ?? this.toolsW) > 1) cx.stop_propagation(); })
+        .child(h_flex().id("tools-scroll").size_full().items_center().overflow_x_scrollbar()
+          .child(h_flex().id("tools").flex_none().h_full().gap(3).items_center()
+            .on_size_change((size, cx) => {
+              const px = size.width / (settings().zoom || 1);
+              if (this.toolsW === null || Math.abs(px - this.toolsW) >= 0.5) { this.toolsW = px; cx.notify(); }
+            })
+            .children(groups.flatMap((g, i) => [rule(), ...g.map(b => toolButton(b, i >= groups.length - level))])))))
       .when(Boolean(w?.buttons), el => el.child(rule()))
       .when(w?.buttons, el => el.child(button("minimize", w.platform === "windows" ? svg("mods/mainframe-tabs/win-min.svg").size(16) : "−", () => run("window.minimize")))
         .child(button("maximize", w.platform === "windows" ? svg(`mods/mainframe-tabs/${w.maximized ? "win-restore" : "win-max"}.svg`).size(16) : "□", () => run("window.maximize")))
