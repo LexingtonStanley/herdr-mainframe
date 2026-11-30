@@ -22,22 +22,40 @@ function messages(text) {
   return out.slice(-30).reverse();
 }
 
+// The file's identity, size and time ("=<that>" when it's what the caller had, $2), else
+// "+<that>" and its last 128 KiB: an unchanged transcript costs a stat, not its tail.
+const TAIL = `sig=$(stat -L -c '%i %s %Y' "$1" 2>/dev/null || stat -L -f '%i %z %m' "$1" 2>/dev/null) || exit 3
+[ -n "$sig" ] || exit 3
+if [ "$sig" = "$2" ]; then echo "=$sig"; exit 0; fi
+echo "+$sig"; tail -c 131072 "$1"`;
+
 export class Reader {
   refresh(view, cx) {
     if (!view || this.busy) return;
     const latest = (shared("mainframe.info") ?? {})[view.owner]?.inner?.find(x => x.id === view.id);
     const file = latest?.file || view.file;
     if (!file) return;
+    // Another sub-agent, or the same one's file moved: read it whole again.
+    const same = this.key === view.key && this.file === file;
     this.busy = true;
     cx.spawn(async cx => {
+      let changed = true;
       try {
-        const r = await exec("tail", ["-c", "131072", file], { on: view.on, timeout: 6000 });
-        this.rows = r.code === 0 ? messages(r.stdout) : [];
-        this.note = r.code === 0 ? "Waiting for readable transcript entries…" : "Transcript unavailable on the parent’s computer.";
+        const r = await exec("sh", ["-c", TAIL, "sh", file, same ? this.sig ?? "" : ""], { on: view.on, timeout: 6000 });
+        const nl = r.stdout.indexOf("\n"), head = nl < 0 ? r.stdout : r.stdout.slice(0, nl);
+        if (r.code === 0 && head.startsWith("=")) changed = false;
+        else if (r.code !== 0 && this.sig === null && this.key === view.key && this.note === "Transcript unavailable on the parent’s computer.") changed = false; // still unreadable
+        else {
+          this.sig = r.code === 0 ? head.slice(1) : null;
+          this.rows = r.code === 0 ? messages(nl < 0 ? "" : r.stdout.slice(nl + 1)) : [];
+          this.note = r.code === 0 ? "Waiting for readable transcript entries…" : "Transcript unavailable on the parent’s computer.";
+        }
       } catch {
-        this.rows = []; this.note = "Could not reach the parent’s computer.";
+        if (this.sig === null && this.key === view.key && this.note === "Could not reach the parent’s computer.") changed = false;
+        this.rows = []; this.sig = null; this.note = "Could not reach the parent’s computer.";
       } finally {
-        this.key = view.key; this.busy = false; cx.notify();
+        this.key = view.key; this.file = file; this.busy = false;
+        if (changed) cx.notify();
       }
     });
   }

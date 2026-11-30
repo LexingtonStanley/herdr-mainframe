@@ -4,7 +4,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { exec, appHome, theme, settings, props, run, layout, shared, setShared, closeOverlay, nextCommand } from "herdr";
+import { exec, appHome, theme, settings, props, run, layout, shared, setShared, closeOverlay, nextCommand, window as herdrWindow } from "herdr";
 import { holder } from "./keyboard.js";
 import { alpha } from "./charts.js";
 import { skillsOf, summarize, outputOf, heat, startOfDay, addDays, DAY, LENGTHS, span, keepOf, tabAfter } from "./lib.js";
@@ -24,29 +24,46 @@ const TABS = [["overview", "Overview"], ["compare", "Compare"], ["output", "Outp
 let data = null; // shared by every copy, so reopening is instant (↻ rescans)
 let output = null; // git and gh facts for the Output tab, read after the sessions (they name the repos)
 let scanned = 0, outputAt = 0; // when the last scan (started or) finished, and the last Output read: copies share them
-let inflight = null; // the scan running now, shared: a copy opened meanwhile waits for it rather than starting its own
+let inflight = null, outputJob = null; // panel and popup share both reads
 const SLOW_MS = 5000; // a scan running past this says why (a first scan reads every session on the machine)
 
-// One scan for every copy: the sessions (scan.py), then git and gh for Output (output.py, at most every 15 min on the
-// minute timer since gh shares your GitHub budget with your agents). `sessions` resolves as soon as they're read, so
-// the panel draws them while Output is still reading.
-function startScan(quick) {
+async function readSessions() {
   scanned = Date.now();
-  const sessions = (async () => {
+  try {
     const r = await exec("python3", [`${appHome()}/mods/mainframe-usage/scan.py`], { timeout: 600000 });
     if (r.code !== 0) throw new Error(r.stderr.trim().split("\n").pop() || `scan.py exited ${r.code}`);
     data = JSON.parse(r.stdout);
-  })();
-  const done = sessions.then(async () => {
-    if (quick && Date.now() - outputAt <= 15 * 60000) return;
-    // Your commits, PRs and worktrees in the repos the sessions name, for the last year.
+  } finally { scanned = Date.now(); inflight = null; }
+}
+
+// Your commits, PRs and worktrees in the repos the sessions name, for the last year.
+async function readOutput() {
+  try {
     const repos = [...new Set(data.sessions.map((s) => s.repo).filter(Boolean))];
     const o = await exec("python3", [`${appHome()}/mods/mainframe-usage/output.py`, String(addDays(Date.now(), -365)), ...repos], { timeout: 180000 });
     if (o.code === 0) { output = JSON.parse(o.stdout); outputAt = Date.now(); }
-  }).finally(() => { scanned = Date.now(); inflight = null; });
-  return { sessions, done };
+  } finally { scanned = Date.now(); outputJob = null; }
 }
-const find = (n, id) => (n?.id === id ? n : (n?.children ?? []).map((c) => find(c, id)).find(Boolean));
+
+// Follow selected stack children and skip hidden ancestors, including the sidebar panel.
+function visibleNode(node, id) {
+  if (!node || node.hidden) return null;
+  if (node.id === id) return node;
+  const children = node.children ?? [];
+  if (node.type === "stack") return visibleNode(node.active ? children.find(c => c.id === node.active) : children[0], id);
+  for (const child of children) {
+    const found = visibleNode(child, id);
+    if (found) return found;
+  }
+  return null;
+}
+
+function panelShows(block) {
+  const deck = visibleNode(layout(), "deck");
+  if (deck?.active !== "desktop") return false;
+  const body = visibleNode(visibleNode(deck, "panel"), "panel-body");
+  return body?.active === block && body.children.some(c => c.id === block && !c.hidden);
+}
 
 export default class Usage extends View {
   init(_props, cx) {
@@ -55,11 +72,10 @@ export default class Usage extends View {
     if (this.panel) { // the keyboard: opened, windows closing, dialogs, pane.go's focus (shared/keyboard.js)
       this.kb = holder({ id: "usage-panel", panel: true, focus: () => this.handle.focus(), held: () => this.handle.is_focused(), shown: () => this.shown() });
       cx.spawn(async () => { for (;;) this.kb.command(await nextCommand()); });
-      cx.timer.every(250, (cx) => { if (this.handle.is_focused() !== this.held) cx.notify(); }); // no blur event: a frame per change
     }
     // Every minute while it shows: a rescan reads only the logs that changed (about 1.5 s); Output's git and gh every 15.
-    cx.timer.every(60000, (cx) => { if (this.shown() && Date.now() - scanned > 50000) this.scan(cx, true); });
-    cx.timer.every(1000, (cx) => { if (!data && this.busy) cx.notify(); }); // the first read's elapsed seconds
+    cx.timer.every(60000, (cx) => { if (!this.shown()) this.wasShown = false; else if (Date.now() - scanned > 50000) this.scan(cx, true); });
+    cx.timer.every(1000, (cx) => { if (!data && this.busy && this.shown()) cx.notify(); }); // the first read's elapsed seconds
     const r = localStorage.getItem("range");
     this.range = r === "custom" ? "custom" : Number(r ?? 30);
     this.tab = localStorage.getItem("tab") ?? "overview";
@@ -143,27 +159,41 @@ export default class Usage extends View {
   // ↻ reads everything; the minute timer (quick) reruns git and gh for Output only every 15 min, since gh's calls
   // share your GitHub budget with your agents'.
   scan(cx, quick) {
-    if (this.busy) return;
+    if (this.busy || !this.shown()) return;
     this.busy = true;
     this.error = null;
     this.scanFrom = Date.now();
-    const job = inflight ?? (inflight = startScan(quick)); // another copy's scan running: wait for that one
     cx.spawn(async (cx) => {
       try {
-        await job.sessions;
-        cx.notify(); // the sessions show now; Output fills in when git and gh are done
-        await job.done;
+        if (!outputJob) await (inflight ??= readSessions());
+        if (this.shown()) {
+          cx.notify(); // draw sessions while Output fills in
+          if (!quick || Date.now() - outputAt > 15 * 60000) await (outputJob ??= readOutput());
+        }
       } catch (e) { this.error = String(e?.message ?? e ?? "The scan stopped before it finished. Rescan (↻) to try again."); }
       this.busy = false;
-      cx.notify();
+      if (this.shown()) cx.notify();
     });
   }
 
-  // The panel copy shows when the side panel is open on Usage; the popup copy whenever it exists.
+  // Hidden copies may miss their last render. Stop the focus timer there and rearm it on reveal.
+  watchFocus(cx) {
+    this.held = this.handle.is_focused();
+    this.focusTimer ??= cx.timer.every(250, (cx) => {
+      if (!this.shown()) {
+        this.focusTimer.cancel();
+        this.focusTimer = null;
+        this.wasShown = false;
+        return;
+      }
+      const held = this.handle.is_focused();
+      if (held !== this.held) { this.held = held; cx.notify(); }
+    });
+  }
+
   shown() {
-    if (!this.panel) return true;
-    const root = layout(), p = find(root, "panel");
-    return Boolean(p) && !p.hidden && find(root, "panel-body")?.active === "usage-panel";
+    if (herdrWindow()?.visible === false) return false;
+    return !this.panel || panelShows("usage-panel");
   }
 
   header(t, present, counts, p) {
@@ -216,7 +246,7 @@ export default class Usage extends View {
   render(cx) {
     const t = theme(), vis = this.shown();
     if (vis && !this.wasShown) this.scan(cx, true); // shown again: don't wait up to a minute for the timer (busy guards a running scan)
-    if (this.panel) { this.kb.tick(cx); this.held = this.handle.is_focused(); }
+    if (this.panel) { this.kb.tick(cx); if (vis) this.watchFocus(cx); } // the keyboard sees hidden renders too
     this.wasShown = vis;
     const root = (this.panel
       ? v_flex().size_full().min_h(0).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border)

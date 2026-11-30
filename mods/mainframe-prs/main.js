@@ -6,7 +6,7 @@
 // them, optionally tagged Nit · Minor · Major · Question · Statement.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, ScrollHandle } from "gpui-base";
-import { exec, focused, panes, spaces, theme, settings, props, shared, setShared, openOverlay, closeOverlay, run, layout, nextCommand } from "herdr";
+import { exec, focused, panes, spaces, theme, settings, props, shared, setShared, openOverlay, closeOverlay, run, layout, nextCommand, window as herdrWindow } from "herdr";
 import { holder } from "./keyboard.js";
 import * as github from "./github.js";
 import * as gitlab from "./gitlab.js";
@@ -57,6 +57,26 @@ async function git(id, args) {
 
 const TALK = { id: "talk", where: "issues" }; // the conversation, standing in for a thread in the comment writes (busy, drafts, errors)
 
+// Follow selected stack children and skip hidden ancestors, including the sidebar panel.
+function visibleNode(node, id) {
+  if (!node || node.hidden) return null;
+  if (node.id === id) return node;
+  const children = node.children ?? [];
+  if (node.type === "stack") return visibleNode(node.active ? children.find(c => c.id === node.active) : children[0], id);
+  for (const child of children) {
+    const found = visibleNode(child, id);
+    if (found) return found;
+  }
+  return null;
+}
+
+function panelShows(block) {
+  const deck = visibleNode(layout(), "deck");
+  if (deck?.active !== "desktop") return false;
+  const body = visibleNode(visibleNode(deck, "panel"), "panel-body");
+  return body?.active === block && body.children.some(c => c.id === block && !c.hidden);
+}
+
 export default class PrReview extends View {
   init(_props, cx) {
     this.panel = props()?.panel === true;
@@ -81,7 +101,10 @@ export default class PrReview extends View {
       if (!s?.id || this.search.value() === s.search) return;
       s.search = this.search.value();
       const seq = (this.searchSeq = (this.searchSeq ?? 0) + 1);
-      cx.timer.after(350, (cx) => seq === this.searchSeq && this.loadPRs(s, cx));
+      cx.timer.after(350, (cx) => {
+        if (seq !== this.searchSeq) return;
+        if (this.shown()) this.loadPRs(s, cx); else this.stale = true;
+      });
     });
     this.findQ = InputState.new({ placeholder: "Find in code and comments" }); // ⌘F over the diff
     this.baseQ = InputState.new({ placeholder: "Filter branches" }); // the compare's picker, either side
@@ -104,7 +127,7 @@ export default class PrReview extends View {
     if (this.panel) { // the keyboard: opened, windows closing, dialogs, pane.go's focus (shared/keyboard.js)
       this.kb = holder({ id: BLOCK, panel: true, focus: () => this.handle.focus(), held: () => this.handle.is_focused(), shown: () => this.shown() });
       cx.spawn(async () => { for (;;) this.kb.command(await nextCommand()); });
-      return void cx.timer.every(250, (cx) => { if (this.handle.is_focused() !== this.held) cx.notify(); }); // no blur event: a frame per change
+      return;
     }
     this.handle.focus();
     cx.timer.after(150, () => this.handle.focus());
@@ -118,10 +141,24 @@ export default class PrReview extends View {
 
   yields() { return this.panel && Boolean(shared("pr-review.window")); } // the window polls instead
 
+  // Hidden copies may miss their last render. Stop the focus timer there and rearm it on reveal.
+  watchFocus(cx) {
+    this.held = this.handle.is_focused();
+    this.focusTimer ??= cx.timer.every(250, (cx) => {
+      if (!this.shown()) {
+        this.focusTimer.cancel();
+        this.focusTimer = null;
+        this.stale = true;
+        return;
+      }
+      const held = this.handle.is_focused();
+      if (held !== this.held) { this.held = held; cx.notify(); }
+    });
+  }
+
   shown() {
-    if (!this.panel) return true;
-    const root = layout(), panel = find(root, "panel");
-    return Boolean(panel) && !panel.hidden && find(root, "panel-body")?.active === BLOCK; // a shown panel has no `hidden` key
+    if (herdrWindow()?.visible === false) return false;
+    return !this.panel || panelShows(BLOCK);
   }
 
   // Every 5 s while shown: the PR's comments and conversation, then its diff once the head has moved past the one
@@ -129,7 +166,7 @@ export default class PrReview extends View {
   // selection or a draft there; it catches up after (comments for the newer head wait for it: settle). The PR list
   // every 30 s.
   poll(s, cx) {
-    if (!s?.info) return;
+    if (!s?.info || this.yields()) return;
     if (this.ticks++ % 6 === 0) this.loadPRs(s, cx, true);
     this.sync(s, cx);
   }
@@ -141,6 +178,7 @@ export default class PrReview extends View {
     cx.spawn(async (cx) => {
       try {
         if (entry !== "local") await this.fetchThreads(s, entry);
+        if (!this.shown() || this.yields()) return;
         if ((entry === "local" || (d.at && d.headOid !== d.at)) && !d.commit && !s.sel && !this.draft) {
           const pair = entry === "local" && this.compareTitle(s), got = {}; // a side picked meanwhile reloads on its own: drop this one
           const text = await this.diffText(s, entry, got);
@@ -152,8 +190,7 @@ export default class PrReview extends View {
           }
         }
       } catch { /* the next poll tries again */ }
-      d.polling = false;
-      cx.notify();
+      finally { d.polling = false; if (this.shown()) cx.notify(); }
     });
   }
 
@@ -223,8 +260,10 @@ export default class PrReview extends View {
     this.wantKey = key;
     cx.spawn(async (cx) => {
       await cx.sleep(16); // host calls started before a copy's first frame never resolve
+      if (!this.shown()) { this.stale = true; return; }
       const top = (await git({ repo: want.dir, machine: want.machine }, ["rev-parse", "--show-toplevel"]).catch(() => "")).trim();
       if (this.wantKey !== key) return;
+      if (!this.shown()) { this.stale = true; return; }
       if (!top) { this.leave(); this.cur = { none: "This folder isn't a git repository." }; cx.notify(); return; }
       const rk = `${want.machine}|${top}`;
       let s = this.repos.get(rk), fresh = !s;
@@ -748,9 +787,9 @@ export default class PrReview extends View {
     if (this.handoff) return div();
     if (this.shown()) {
       // Shown again after a while: re-resolve the target and poll it once.
-      if (this.stale && !this.yields()) { this.stale = false; this.wantKey = null; this.repoll = true; }
+      if (this.stale && !this.yields()) { this.stale = false; this.wantKey = null; this.ticks = 0; this.repoll = true; }
       this.syncTarget(cx);
-      if (this.panel) { this.kb.tick(cx); this.held = this.handle.is_focused(); } // the keyboard (shared/keyboard.js)
+      if (this.panel) { this.kb.tick(cx); this.watchFocus(cx); } // the keyboard (shared/keyboard.js)
     } else this.stale = true;
     const t = theme();
     const s = this.cur;

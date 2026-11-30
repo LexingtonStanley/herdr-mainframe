@@ -18,7 +18,22 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextView } from "gpui-base";
-import { theme, exec, home, appHome, focused, agents, panes, readTextFile, hc } from "herdr";
+import { theme, exec, home, appHome, focused, agents, panes, readTextFile, hc, layout, window } from "herdr";
+
+// Whether this Timeline is on screen: the window up, and a block showing this mod on the
+// layout's shown path (each stack's active child, nothing hidden on the way), in whatever
+// layout holds it (or, not in the layout at all, in a pane of its own: shown). While it isn't,
+// it only notes which agent you're in.
+const mine = (node) => node?.content?.mod === "over9k-prompts";
+const inTree = (node) => Boolean(node && typeof node === "object" && (mine(node) || (node.children ?? []).some(inTree)));
+function onPath(node) {
+  if (!node || typeof node !== "object" || node.hidden) return false;
+  if (mine(node)) return true;
+  const kids = Array.isArray(node.children) ? node.children : [];
+  if (node.type === "stack") return onPath(kids.find((c) => c?.id === node.active) ?? (node.active ? null : kids[0]));
+  return kids.some(onPath);
+}
+const onScreen = () => { if (window()?.visible === false) return false; const root = layout(); return !inTree(root) || onPath(root); };
 
 // Python 3 runs as "python3", else "python" (as on Windows): found once.
 let PY = null;
@@ -130,20 +145,27 @@ export default class Prompts extends View {
     this.at = 0; // the keyboard's row (newest first)
     this.from = 0; // the first row drawn (ROWS)
     this.note = "Open an agent to see its prompts";
-    this.follow(cx);
-    cx.timer.every(2000, (cx) => { this.follow(cx); if (agents().find((x) => x.address === this.agent)?.status === "working") this.readLive(cx); else this.live = null; });
+    this.follow(cx, onScreen());
+    cx.timer.every(2000, (cx) => {
+      const shown = onScreen();
+      this.follow(cx, shown);
+      if (shown && agents().find((x) => x.address === this.agent)?.status === "working") this.readLive(cx);
+      else if (this.live) { this.live = null; cx.notify(); }
+    });
   }
 
-  // The agent you're in (else the last one), its transcript, re-read when it grows.
-  follow(cx) {
+  // The agent you're in (else the last one), and while the Timeline shows (`read`) its
+  // transcript, re-read when it grows.
+  follow(cx, read = true) {
     const f = focused();
     const here = f?.agent ?? (f?.terminal && agents().some((a) => a.address === f.terminal) ? f.terminal : null);
     if (here && here !== this.agent) { this.agent = here; this.transcript = null; this.size = null; this.open = null; this.at = 0; this.from = 0; this.prompts = []; cx.notify(); }
-    if (!this.agent || this.busy) return;
+    if (!read || !this.agent || this.busy) return;
     this.busy = true;
+    const at = this.agent; // a read for an agent you've since left is dropped
     cx.spawn(async (cx) => {
       try {
-        const on = machineOf(this.agent);
+        const on = machineOf(at);
         let info = null, base = home();
         if (on) {
           // On another machine: the finder there (FIND), at most every 30 s for the same agent.
@@ -151,21 +173,22 @@ export default class Prompts extends View {
           base = found?.home ?? null;
           if (found?.transcript) info = JSON.stringify({ transcript: found.transcript });
         } else {
-          info = await readTextFile(`${home()}/.cache/over9k/agents/${this.agent}.json`).catch(() => null);
+          info = await readTextFile(`${home()}/.cache/over9k/agents/${at}.json`).catch(() => null);
           // On its own (no sidebar keeps those files): run claude-info.py here.
           if (!info) {
             const own = `${appHome()}/mods/over9k-prompts/claude-info.py`;
             const r = await python(["-I", (await readTextFile(own).catch(() => null)) != null ? own : `${appHome()}/mods/over9k/claude-info.py`]).catch(() => null);
-            try { info = JSON.stringify(JSON.parse(r?.stdout || "{}")[this.agent] ?? null); } catch {}
+            try { info = JSON.stringify(JSON.parse(r?.stdout || "{}")[at] ?? null); } catch {}
           }
         }
+        if (at !== this.agent) return;
         if (on && !base) { this.note = `Can't reach ${on} to read this agent's prompts`; this.prompts = []; this.transcript = null; cx.notify(); return; }
         let path = null;
         try { path = info && JSON.parse(info)?.transcript; } catch {}
         // Without that file: Claude Code's folder for the agent's
         // working directory (the reader takes its newest conversation).
-        const a = agents().find((x) => x.address === this.agent);
-        const cwd = panes().find((p) => p.terminal === this.agent)?.cwd;
+        const a = agents().find((x) => x.address === at);
+        const cwd = panes().find((p) => p.terminal === at)?.cwd;
         const claude = a && (a.app === "claude-code" || a.program?.key === "claude" || /claude/i.test(a.program?.name ?? ""));
         if (!path && claude && cwd) path = `${base}/.claude/projects/${cwd.replace(/[^A-Za-z0-9]/g, "-")}`;
         if (!path) { this.note = "The timeline shows Claude Code agents"; this.prompts = []; this.transcript = null; cx.notify(); return; }
@@ -177,7 +200,7 @@ export default class Prompts extends View {
         let got = null;
         try { got = JSON.parse(r?.stdout ?? ""); } catch {}
         const list = got?.prompts;
-        if (!Array.isArray(list)) return;
+        if (!Array.isArray(list) || at !== this.agent) return;
         this.prompts = list.reverse();
         this.context = got.context ?? 0;
         this.transcript = got.path ?? path;
@@ -205,14 +228,19 @@ export default class Prompts extends View {
 
   // The working agent's own counter, from the bottom of its screen: Claude Code's
   // "(2m 5s · ↓ 11.4k tokens · …)". Null when it isn't showing.
+  // One read at a time; a redraw only when the counter changed.
   readLive(cx) {
+    if (this.reading) return;
     const at = this.agent;
+    this.reading = true;
     cx.spawn(async (cx) => {
-      const r = await hc(["read", at]).catch(() => null);
-      const lines = (r?.stdout ?? "").split("\n").filter((l) => /\(\s*(?:\d+h\s*)?(?:\d+m\s*)?\d+s\s*·\s*↓\s*[\d.]+k?\s*tokens/.test(l));
-      const m = /\(\s*(?:(\d+)h\s*)?(?:(\d+)m\s*)?(\d+)s\s*·\s*↓\s*([\d.]+)(k?)\s*tokens/.exec(lines.pop() ?? "");
-      this.live = at === this.agent && m ? { secs: (+(m[1] ?? 0)) * 3600 + (+(m[2] ?? 0)) * 60 + +m[3], tokens: Math.round(parseFloat(m[4]) * (m[5] ? 1000 : 1)) } : null;
-      cx.notify();
+      try {
+        const r = await hc(["read", at]).catch(() => null);
+        const lines = (r?.stdout ?? "").split("\n").filter((l) => /\(\s*(?:\d+h\s*)?(?:\d+m\s*)?\d+s\s*·\s*↓\s*[\d.]+k?\s*tokens/.test(l));
+        const m = /\(\s*(?:(\d+)h\s*)?(?:(\d+)m\s*)?(\d+)s\s*·\s*↓\s*([\d.]+)(k?)\s*tokens/.exec(lines.pop() ?? "");
+        const live = at === this.agent && m ? { secs: (+(m[1] ?? 0)) * 3600 + (+(m[2] ?? 0)) * 60 + +m[3], tokens: Math.round(parseFloat(m[4]) * (m[5] ? 1000 : 1)) } : null;
+        if (JSON.stringify(live) !== JSON.stringify(this.live)) { this.live = live; cx.notify(); }
+      } finally { this.reading = false; }
     });
   }
 

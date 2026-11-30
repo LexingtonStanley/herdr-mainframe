@@ -9,7 +9,7 @@
 
 import { div } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, TextView } from "gpui-base";
-import { run, exec, props, closeOverlay, theme, setShared, appHome, home } from "herdr";
+import { run, exec, props, closeOverlay, theme, setShared, appHome, home, window as herdrWindow } from "herdr";
 import { subState, groupSteps, toolMix, stepKind, stepTarget, groupTarget, offset, took, tokens, costLabel, own, modelName, DIALOG } from "./lib.js";
 
 const TABS = ["overview", "steps", "files"];
@@ -47,6 +47,11 @@ export class Detail {
       await cx.sleep(16); // host calls made before a copy's first frame never resolve
       let misses = 0; // refreshes that failed in a row (its agent gone): three end the live loop
       for (;;) {
+        if (herdrWindow()?.visible === false) {
+          await cx.sleep(LIVE_MS);
+          if (this.closed) return;
+          continue;
+        }
         const out = await ask("--detail", p.detail);
         if (this.closed) return;
         if (out?.detail) { this.d = out.detail; this.err = null; this.got = true; misses = 0; this.follow = true; }

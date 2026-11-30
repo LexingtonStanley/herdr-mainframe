@@ -5,7 +5,7 @@
 
 import { View, div, svg, image, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, terminals, panes, spaces, focused, exec, run, theme, settings, props, closeOverlay, openOverlay, setShared, shared, home, layout, appHome, nextCommand } from "herdr";
+import { agents, terminals, panes, spaces, focused, exec, run, theme, settings, props, closeOverlay, openOverlay, setShared, shared, home, layout, appHome, nextCommand, window as herdrWindow } from "herdr";
 import { buildTree, layout as graphLayout, parseRevParse, prsByBranch, mrsAsPRs, cleanTitle, RANK, mix, sidebarCursor, openOnActive, filterCounts, activeNudge, graphTerminals,
   subItems, dotsAlpha, grainOpacity, backdrop, subState, harnessOf, subRequests, overlaps, conflictsOf, metered, fold, foldables, metricLine, costLabel, summary, refold, worktreeOwners, worktreeNote, GONE, detailRequest, historySince } from "./lib.js";
 import { Detail } from "./detail.js";
@@ -34,7 +34,25 @@ function find(node, id) {
   }
   return null;
 }
-const panelShows = (block) => { const p = find(layout(), "panel"); return !!p && !p.hidden && find(p, "panel-body")?.active === block; };
+// Follow selected stack children and skip hidden ancestors, including the sidebar panel.
+function visibleNode(node, id) {
+  if (!node || node.hidden) return null;
+  if (node.id === id) return node;
+  const children = node.children ?? [];
+  if (node.type === "stack") return visibleNode(node.active ? children.find(c => c.id === node.active) : children[0], id);
+  for (const child of children) {
+    const found = visibleNode(child, id);
+    if (found) return found;
+  }
+  return null;
+}
+
+function panelShows(block) {
+  const deck = visibleNode(layout(), "deck");
+  if (deck?.active !== "desktop") return false;
+  const body = visibleNode(visibleNode(deck, "panel"), "panel-body");
+  return body?.active === block && body.children.some(c => c.id === block && !c.hidden);
+}
 
 // A folder gone from disk (a worktree deleted outside the sidebar, its terminal still there): GONE, so it draws no card.
 async function facts(on, cwd) {
@@ -95,18 +113,33 @@ export default class AgentGraph extends View {
     if (this.panel) { // the keyboard: opened, windows closing, dialogs, pane.go's focus (shared/keyboard.js)
       this.kb = holder({ id: "graph", panel: true, focus: () => this.h.focus(), held: () => this.h.is_focused(), shown: () => this.shown() });
       cx.spawn(async () => { for (;;) this.kb.command(await nextCommand()); });
-      cx.timer.every(250, (cx) => { if (this.h.is_focused() !== this.held) cx.notify(); }); // no blur event: a frame per change
     }
     if (!this.panel) {
       this.h.focus();
       cx.timer.after(300, () => this.h.focus());
     }
     // The first render refreshes (and again whenever a hidden panel comes back).
-    cx.timer.every(GIT_TTL, (cx) => { if (this.shown()) this.refresh(cx); });
+    cx.timer.every(GIT_TTL, (cx) => { if (this.shown()) this.refresh(cx); else this.wasShown = false; });
   }
 
   // A panel copy stays alive while hidden; it skips git / gh work until shown.
+  // Hidden copies may miss their last render. Stop the focus timer there and rearm it on reveal.
+  watchFocus(cx) {
+    this.held = this.h.is_focused();
+    this.focusTimer ??= cx.timer.every(250, (cx) => {
+      if (!this.shown()) {
+        this.focusTimer.cancel();
+        this.focusTimer = null;
+        this.wasShown = false;
+        return;
+      }
+      const held = this.h.is_focused();
+      if (held !== this.held) { this.held = held; cx.notify(); }
+    });
+  }
+
   shown() {
+    if (herdrWindow()?.visible === false) return false;
     return !this.panel || panelShows("graph");
   }
 
@@ -145,12 +178,14 @@ export default class AgentGraph extends View {
     cx.spawn(async (cx) => {
       try {
         await cx.sleep(16); // host calls made before a copy's first frame never resolve
+        if (!this.shown()) return;
         const now = Date.now(), stale = (c, ttl) => force || !c || now - c.at >= ttl;
         const cwds = new Map(items.filter((i) => i.cwd).map((i) => [key(i.machine, i.cwd), i]));
         for (const s of subItems(items, this.subs)) if (s.sub?.worktree) cwds.set(key(s.machine, s.sub.worktree), { machine: s.machine, cwd: s.sub.worktree });
         await Promise.all([...cwds].filter(([k]) => stale(this.git.get(k), GIT_TTL))
           .map(async ([k, i]) => this.git.set(k, { at: now, v: await facts(i.machine, i.cwd) })));
         this.loaded = true;
+        if (!this.shown()) return;
         cx.notify();
         const repos = new Map();
         for (const [k, i] of cwds) {
@@ -161,7 +196,7 @@ export default class AgentGraph extends View {
           .map(async ([k, r]) => this.prs.set(k, { at: now, v: await pulls(r.on, r.top) })));
       } finally {
         if (this.busy === me) this.busy = 0;
-        cx.notify();
+        if (this.shown()) cx.notify();
       }
     });
   }
@@ -174,11 +209,10 @@ export default class AgentGraph extends View {
     cx.spawn(async (cx) => {
       try {
         for (let i = 0; i < 100 && !this.loaded; i++) await cx.sleep(50); // git tops first: files show worktree-relative
-        for (;;) {
+        while (this.shown()) {
           await this.readSubs(cx);
           if (!this.shown() || !this.lively()) break;
           await cx.sleep(SUB_FAST);
-          if (!this.shown()) break;
         }
       } finally {
         this.subsLoop = false;
@@ -209,7 +243,7 @@ export default class AgentGraph extends View {
     if (json === this.subsJSON) return;
     this.subsJSON = json;
     this.subs = agents;
-    cx.notify();
+    if (this.shown()) cx.notify();
   }
 
   dismiss() {
@@ -319,7 +353,7 @@ export default class AgentGraph extends View {
     const opening = shown && !this.wasShown; // a popup's first render, or a hidden panel shown again
     if (opening) this.refresh(cx);
     if (opening) this.folds = refold(this.folds); // earlier sub-agents start folded every time (lib refold)
-    if (this.panel) { this.kb.tick(cx); this.held = this.h.is_focused(); }
+    if (this.panel) { this.kb.tick(cx); if (shown) this.watchFocus(cx); } // the keyboard sees hidden renders too
     this.wasShown = shown;
     const items = this.items();
     if (opening || this.activeOnly === null) this.activeOnly = openOnActive(items); // however it was opened: the same rule

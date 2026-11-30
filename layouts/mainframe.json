@@ -224,6 +224,16 @@
                               "content": {
                                 "mod": "mainframe-resources"
                               }
+                            },
+                            {
+                              "id": "servers",
+                              "type": "block",
+                              "content": {
+                                "mod": "mainframe-web",
+                                "props": {
+                                  "view": "panel"
+                                }
+                              }
                             }
                           ],
                           "active": "files-browser"

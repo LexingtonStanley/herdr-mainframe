@@ -82,6 +82,25 @@ const FALLBACK = 60000;
 // How often each GitHub repo is fetched (so ↓ is current) and its pull requests
 // counted. Git never asks for a password here: it fails instead.
 const REMOTE = 300000;
+// An agent that isn't working, didn't just finish and has no subagent running is asked about
+// its model, subagents and background tasks this often (a working one, every pass).
+const IDLE_ASK = 20000;
+// subagents.sh ($1) and tasks.sh ($2) for each "S<transcript>" after them, and codex.sh ($3)
+// for each "C<terminal>": one call per computer for all its agents (a call each was a shell,
+// and on another computer an ssh round trip, per agent and script every pass). Each answer
+// follows a line "\036S\t<transcript>" ("T" for tasks.sh's, "C" for codex.sh's) and ends with
+// "\036.\t<its exit status>": an answer cut off (a timeout, a dropped link) has no end, and the
+// agent keeps what it had.
+const BATCH = `s=$1 k=$2 c=$3; shift 3
+one() { printf '\\n\\036%s\\t%s\\n' "$1" "$3"; sh -c "$2" sh "$3"; printf '\\n\\036.\\t%s\\n' "$?"; }
+for a in "$@"; do
+  v=\${a#?}
+  case "$a" in
+    S*) [ -n "$s" ] && one S "$s" "$v"; [ -n "$k" ] && one T "$k" "$v" ;;
+    C*) [ -n "$c" ] && one C "$c" "$v" ;;
+  esac
+done 2>/dev/null`;
+const subRow = (l, window) => { const [id, at, desc, type, model, start, tokens, effort, w, done] = l.split("\t"); return { id, at: +at, desc, type, model, start: +start || null, tokens: +tokens || 0, effort: effort || null, window: +w || window, done: done === "1" }; };
 // The code hosts whose repos get badges: their name and where each page lives.
 const HOSTS = {
   github: { name: "GitHub", prs: "/pulls", issues: "/issues", stars: "/stargazers" },
@@ -565,6 +584,11 @@ export default class Spaces extends View {
   // (over9k-options), which also puts the rule into its CLAUDE.md/AGENTS.md;
   // turned off, the rule and the helpers go again.
   async syncHelpers() {
+    if (this.syncing) return; // one at a time (a pass and a hidden tick can both get here)
+    this.syncing = true;
+    try { await this.syncHelpersNow(); } finally { this.syncing = false; }
+  }
+  async syncHelpersNow() {
     const mods = `${appHome()}/mods`;
     this.helperFiles ??= {
       "handoff.sh": await readTextFile(`${mods}/over9k/handoff.sh`).catch(() => null),
@@ -585,7 +609,7 @@ export default class Spaces extends View {
     const up = [null, ...connected.filter((m) => wanted[m]?.handoffRule)];
     for (const m of up) {
       const loc = m ? { chats: this.remote[m].chats, projects: this.remote[m].projects } : shared("over9k.locations") ?? {};
-      const open = Object.fromEntries(this.frame?.sp.filter((s) => (s.machine ?? null) === m && s.folder)
+      const open = Object.fromEntries((spaces() ?? []).filter((s) => (s.machine ?? null) === m && s.folder)
         .map((s) => [s.folder.replace(/\/+$/, ""), m ? s.id.replace(`${m}/`, "") : s.id]) ?? []);
       const files = { ...this.helperFiles, "locations.json": JSON.stringify(loc), "spaces.json": JSON.stringify(open) };
       // This computer's model servers come along for resume.sh.
@@ -598,7 +622,11 @@ export default class Spaces extends View {
       }
       // Folders handed off to (handoff.sh lists them in "pin"): pinned, as the
       // menus' Pin does, so they stay listed.
-      const p = await exec("sh", ["-c", 'f="$HOME/.local/share/over9k/pin"; [ -s "$f" ] || exit 0; mv "$f" "$f.$$" && cat "$f.$$" && rm -f "$f.$$"'], m ? { on: m } : {}).catch(() => null);
+      // Looked for every 15 s (a process here, and on another computer one there).
+      this.pinAt ??= {};
+      const pinDue = Date.now() - (this.pinAt[m ?? ""] ?? 0) > 15000;
+      if (pinDue) this.pinAt[m ?? ""] = Date.now();
+      const p = pinDue ? await exec("sh", ["-c", 'f="$HOME/.local/share/over9k/pin"; [ -s "$f" ] || exit 0; mv "$f" "$f.$$" && cat "$f.$$" && rm -f "$f.$$"'], m ? { on: m } : {}).catch(() => null) : null;
       const handed = (p?.stdout ?? "").split("\n").map((d) => d.trim().replace(/\/+$/, "")).filter(Boolean);
       if (handed.length) this.pinHanded(handed, m);
       // Another computer's rule, once its helpers are there (written again when its folders change).
@@ -688,19 +716,27 @@ export default class Spaces extends View {
   // over9k-options) has its projects looked for again (scanRemote).
   refreshMachines(cx) {
     cx.spawn(async cx => {
-      const before = new Set(this.machines.filter((m) => m.state === "connected").map((m) => m.name));
+      const before = new Set(this.machines.filter((m) => m.state === "connected").map((m) => m.name)), was = JSON.stringify(this.machines);
       try { const r = await hc(["machine", "ls", "--json"]); if (r.code === 0) this.machines = (JSON.parse(r.stdout).machines ?? []).filter((m) => !m.temporary); } catch {}
       const back = this.machines.filter((m) => m.state === "connected" && !before.has(m.name)).map((m) => m.name);
+      for (const k of Object.keys(this.noFile ?? {})) if (back.includes(k.split("/")[0])) delete this.noFile[k];
       if (back.length && this.remoteSeen) this.scanRemote(cx, back);
       this.remoteSeen = true;
       this.scanRemote(cx); // only where the folders changed or nothing is known yet
-      cx.notify();
+      if (JSON.stringify(this.machines) !== was) cx.notify();
     });
   }
 
   // Every 5 s, one at a time: a run that outlasts the next tick (a big
   // transcript to read) isn't joined by another; one stuck a minute is given up on.
   loadInfo(cx) {
+    // Nobody can see it: only note which agents just finished (their "last active" time).
+    // The handoff helpers (spaces.json, the rule) stay kept: agents hand off while it's minimized.
+    if (window()?.visible === false) {
+      this.trackFinished();
+      cx.spawn(() => this.syncHelpers());
+      return;
+    }
     if (this.infoBusy && Date.now() - this.infoBusy < 60000) return;
     const run = this.infoBusy = Date.now();
     cx.spawn(async (cx) => {
@@ -714,15 +750,25 @@ export default class Spaces extends View {
         // and agy-info.py there, from each one's own files.
         this.ciScript ??= await readTextFile(`${appHome()}/mods/mainframe-side/claude-info.py`).catch(() => null);
         this.aiScript ??= await readTextFile(`${appHome()}/mods/mainframe-side/agy-info.py`).catch(() => null);
+        this.trackFinished(); // first: an agent that just finished is asked this pass
         const ci = {}, ai = {};
+        // Each computer's collector runs when one of its agents is working (or just finished,
+        // or has a subagent running), when which agents it has changed, or every IDLE_ASK;
+        // otherwise its last answer stands.
+        const now = Date.now(), hot = (a) => this.hot(a, now);
+        this.lastRun ??= {};
         for (const a of [...listed, ...kids]) {
-          const [script, into] = isClaude(a) ? [this.ciScript, ci] : isAgy(a) ? [this.aiScript, ai] : [null, null];
+          const [script, into, kind] = isClaude(a) ? [this.ciScript, ci, "ci"] : isAgy(a) ? [this.aiScript, ai, "ai"] : [null, null, null];
           if (!script) continue;
           const [m] = a.address.includes("/") ? a.address.split("/") : [null];
           const key = m ?? "";
           if (key in into || (m && !this.machines.some((x) => x.name === m && x.state === "connected"))) continue;
+          const mine = [...listed, ...kids].filter((x) => (x.address.includes("/") ? x.address.split("/")[0] : "") === key && (kind === "ci" ? isClaude(x) : isAgy(x)));
+          const who = mine.map((x) => x.address).sort().join(" "), last = this.lastRun[`${kind}|${key}`];
+          if (last && last.who === who && now - last.at < IDLE_ASK && !mine.some(hot)) { into[key] = last.out; continue; }
           const r = await (m ? exec("python3", ["-c", script], { on: m }) : python(["-c", script])).catch(() => null);
           try { into[key] = JSON.parse(r?.stdout || "{}"); } catch { into[key] = {}; }
+          this.lastRun[`${kind}|${key}`] = { who, at: now, out: into[key] };
         }
         for (const a of [...listed, ...kids]) {
           const [m, t] = a.address.includes("/") ? a.address.split("/") : [null, a.address];
@@ -732,8 +778,13 @@ export default class Spaces extends View {
             const agy = ai[m ?? ""]?.[t];
             // Antigravity: what its status line saved, if it's on, adds the context
             // (agy's files don't have it readably); the rest from agy-info.py wins.
-            const text = found ? null : m ? await readTextFile(`${this.remote[m].home}/.cache/over9k/agents/${t}.json`, { on: m }).catch(() => null)
+            // Another computer's file that isn't there isn't asked for again for a minute
+            // (each ask is a process there; on Windows, PowerShell).
+            this.noFile ??= {};
+            const skip = m && this.noFile[a.address] > Date.now();
+            const text = found || skip ? null : m ? await readTextFile(`${this.remote[m].home}/.cache/over9k/agents/${t}.json`, { on: m }).catch(() => undefined)
               : await readTextFile(`${this.infoDir}/${a.address}.json`).catch(() => null);
+            if (m && !found && !skip && text === null) this.noFile[a.address] = Date.now() + 60000;
             let saved = null;
             try { saved = text ? JSON.parse(text) : null; } catch {}
             const merged = agy ? { ...agy, context: saved?.context ?? null, out: saved?.out, lastAt: agy.lastAt ?? saved?.lastAt ?? null } : saved;
@@ -747,15 +798,65 @@ export default class Spaces extends View {
         }
         await this.syncHelpers();
         const ssh = await this.findSsh();
-        // Claude Code's subagents, per agent: from its transcript's folder (subagents.sh).
+        // Claude Code's subagents and background tasks per transcript (subagents.sh,
+        // tasks.sh) and a Codex agent's subagents and commands (codex.sh, by terminal):
+        // one BATCH call per computer, asking about the agents that are hot or weren't
+        // asked for IDLE_ASK; the others keep what they had.
         this.subScript ??= await readTextFile(`${appHome()}/mods/mainframe-side/subagents.sh`).catch(() => null);
+        this.taskScript ??= await readTextFile(`${appHome()}/mods/mainframe-side/tasks.sh`).catch(() => null);
+        this.codexScript ??= await readTextFile(`${appHome()}/mods/mainframe-side/codex.sh`).catch(() => null);
+        this.askedAt ??= {}; this.askedFor ??= {}; // when each agent was last asked, and about which transcript
+        const machineOf = (addr) => (addr.includes("/") ? addr.split("/")[0] : "");
+        const codexes = this.codexScript ? [...listed, ...kids].filter((x) => isCodex(x) || /^codex/.test(x.agent ?? "")) : [];
+        const asks = new Map(), asked = new Set(), wants = new Map(), argsOf = new Map();
+        this.answeredFor ??= {}; this.failRuns ??= {}; // the transcript/terminal each agent's rows are for; failed passes in a row
+        const ask = (addr, arg) => {
+          const a = [...listed, ...kids].find((x) => x.address === addr);
+          // Asked recently about the same transcript, and nothing's happening: what it had stands.
+          if (!(a && hot(a)) && this.askedFor[addr] === arg && now - (this.askedAt[addr] ?? 0) < IDLE_ASK) return;
+          this.askedFor[addr] = arg;
+          const m = machineOf(addr), v = arg.slice(1);
+          if (!asks.has(m)) asks.set(m, new Set());
+          asks.get(m).add(arg); asked.add(addr);
+          // The answers it waits for: subagents.sh's and tasks.sh's for a transcript, codex.sh's for a terminal.
+          const keys = arg[0] === "C" ? [`${m}|C\t${v}`] : [this.subScript && `${m}|S\t${v}`, this.taskScript && `${m}|T\t${v}`].filter(Boolean);
+          wants.set(addr, [...(wants.get(addr) ?? []), ...keys]);
+          argsOf.set(addr, [...(argsOf.get(addr) ?? []), arg]);
+        };
+        if (this.subScript || this.taskScript) for (const [addr, i] of Object.entries(info)) if (i.transcript) ask(addr, `S${i.transcript}`);
+        for (const a of codexes) ask(a.address, `C${machineOf(a.address) ? a.address.split("/")[1] : a.address}`);
+        const answers = {}, failed = {}; // "<machine>|S\t<transcript>" (or T, C) -> its lines: finished with 0, or not
+        await Promise.all([...asks].map(async ([m, args]) => {
+          const list = [...args], claude = list.some((x) => x[0] === "S"), codex = list.some((x) => x[0] === "C");
+          const r = await exec("sh", ["-c", BATCH, "sh", (claude && this.subScript) || "", (claude && this.taskScript) || "", (codex && this.codexScript) || "", ...list], { ...(m ? { on: m } : {}), timeout: 45000 }).catch(() => null);
+          let key = null, lines = null;
+          for (const line of (r?.stdout ?? "").split("\n")) {
+            if (line.startsWith("\x1e.")) { if (key) (line === "\x1e.\t0" ? answers : failed)[key] = lines; key = lines = null; }
+            else if (line.startsWith("\x1e")) { key = `${m}|${line.slice(1)}`; lines = []; }
+            else if (lines && line) lines.push(line);
+          }
+        }));
+        // Asked: those whose answers came back whole. The others are asked again next pass.
+        // A script that keeps failing for an agent (three passes) has its answer taken as it is,
+        // so its rows can't stay stuck on old ones.
+        // (Counted per agent and what it was asked about; an answer cut off starts the count again.)
+        const forced = new Set(), answered = [];
+        for (const addr of asked) {
+          const keys = wants.get(addr) ?? [], id = (argsOf.get(addr) ?? []).join("\n");
+          let whole = keys.every((k) => k in answers);
+          if (!whole && keys.every((k) => k in answers || k in failed)) {
+            const f = this.failRuns[addr]?.id === id ? this.failRuns[addr] : (this.failRuns[addr] = { id, n: 0 });
+            if (++f.n >= 3) { forced.add(addr); whole = true; }
+          } else if (!whole) delete this.failRuns[addr];
+          if (whole) { this.askedAt[addr] = now; delete this.failRuns[addr]; answered.push(addr); }
+          else { asked.delete(addr); delete this.askedFor[addr]; }
+        }
+        const linesOf = (addr, k) => answers[k] ?? (forced.has(addr) ? failed[k] : null) ?? [];
         const subs = {};
         for (const [addr, i] of Object.entries(info)) {
           if (!i.transcript) continue;
-          const [m] = addr.includes("/") ? addr.split("/") : [null];
-          if (!this.subScript) break;
-          const r = await exec("sh", ["-c", this.subScript, "sh", i.transcript], m ? { on: m } : {}).catch(() => null);
-          const list = (r?.stdout ?? "").split("\n").filter(Boolean).map((l) => { const [id, at, desc, type, model, start, tokens, effort, window, done] = l.split("\t"); return { id, at: +at, desc, type, model, start: +start || null, tokens: +tokens || 0, effort: effort || null, window: +window || 200000, done: done === "1" }; });
+          if (!asked.has(addr)) { if (this.subs?.[addr] && this.answeredFor[`${addr}|S`] === `S${i.transcript}`) subs[addr] = this.subs[addr]; continue; }
+          const list = linesOf(addr, `${machineOf(addr)}|S\t${i.transcript}`).map((l) => subRow(l, 200000));
           if (list.length) subs[addr] = list.sort((x, y) => y.at - x.at);
         }
         // Antigravity's (agy-subagents.py, same lines): the conversations under its own,
@@ -793,25 +894,28 @@ export default class Spaces extends View {
         }
         // And what each has running in the background, or scheduled (tasks.sh):
         // its shells and monitors (processes too) and its cron jobs.
-        this.taskScript ??= await readTextFile(`${appHome()}/mods/mainframe-side/tasks.sh`).catch(() => null);
         const tasks = {};
         for (const [addr, i] of Object.entries(info)) {
           if (!i.transcript || !this.taskScript) continue;
-          const [m] = addr.includes("/") ? addr.split("/") : [null];
-          const r = await exec("sh", ["-c", this.taskScript, "sh", i.transcript], m ? { on: m } : {}).catch(() => null);
-          const list = (r?.stdout ?? "").split("\n").filter(Boolean).map((l) => { const [kind, id, desc, start, schedule, output] = l.split("\t"); return { kind, id, desc, start: +start || null, schedule: schedule || null, output: output || null }; });
+          if (!asked.has(addr)) { if (this.tasks?.[addr] && this.answeredFor[`${addr}|S`] === `S${i.transcript}`) tasks[addr] = this.tasks[addr].filter((x) => !x.codex); continue; }
+          const list = linesOf(addr, `${machineOf(addr)}|T\t${i.transcript}`).map((l) => { const [kind, id, desc, start, schedule, output] = l.split("\t"); return { kind, id, desc, start: +start || null, schedule: schedule || null, output: output || null }; });
           if (list.length) tasks[addr] = list;
         }
         // A Codex agent's own subagents and running commands (codex.sh), here or on
         // the agent's computer.
-        this.codexScript ??= await readTextFile(`${appHome()}/mods/mainframe-side/codex.sh`).catch(() => null);
-        for (const a of [...listed, ...kids].filter((x) => isCodex(x) || /^codex/.test(x.agent ?? ""))) {
-          if (!this.codexScript) break;
-          const [m, t] = a.address.includes("/") ? a.address.split("/") : [null, a.address];
-          const r = await exec("sh", ["-c", this.codexScript, "sh", t], m ? { on: m } : {}).catch(() => null);
-          const list = (r?.stdout ?? "").split("\n").filter(Boolean).map((l) => { const [kind, id, desc, start, schedule, file] = l.split("\t"); return { kind, id, desc, start: +start || null, schedule: schedule || null, file: file || null, output: null }; });
+        for (const a of codexes) {
+          const m = machineOf(a.address), t = m ? a.address.split("/")[1] : a.address;
+          const list = asked.has(a.address)
+            ? linesOf(a.address, `${m}|C\t${t}`).map((l) => { const [kind, id, desc, start, schedule, file] = l.split("\t"); return { kind, id, desc, start: +start || null, schedule: schedule || null, file: file || null, output: null, codex: true }; })
+            : (this.tasks?.[a.address] ?? []).filter((x) => x.codex);
           if (list.length) tasks[a.address] = [...(tasks[a.address] ?? []), ...list];
         }
+        // A pass that outlasted the minute's guard, overtaken by a newer one: the newer answers stand.
+        if (this.infoBusy !== run) return;
+        for (const addr of answered) for (const arg of argsOf.get(addr) ?? []) this.answeredFor[`${addr}|${arg[0]}`] = arg;
+        const known = new Set([...listed, ...kids].map((a) => a.address));
+        for (const map of [this.askedAt, this.askedFor, this.noFile, this.failRuns]) for (const k of Object.keys(map ?? {})) if (!known.has(k)) delete map[k];
+        for (const k of Object.keys(this.answeredFor)) if (!known.has(k.slice(0, k.lastIndexOf("|")))) delete this.answeredFor[k];
         const subsChanged = JSON.stringify([subs, tasks]) !== JSON.stringify([this.subs ?? {}, this.tasks ?? {}]);
         this.subs = subs;
         this.tasks = tasks;
@@ -823,17 +927,7 @@ export default class Spaces extends View {
         const folders = JSON.stringify(shared("sidebar.options")?.locations ?? {});
         if (this.scannedWith !== undefined && this.scannedWith !== folders) this.scanProjects(cx);
         this.scannedWith = folders;
-        // An agent that was working and now isn't: it just finished.
-        let finished = false;
-        for (const a of agents()) {
-          if (a.status === "working") this.wasWorking[a.address] = true;
-          else if (this.wasWorking[a.address]) { delete this.wasWorking[a.address]; this.lastWork[a.address] = Date.now(); finished = true; }
-        }
-        if (finished) {
-          const live = new Set(agents().map((a) => a.address));
-          for (const k of Object.keys(this.lastWork)) if (!live.has(k)) delete this.lastWork[k];
-          localStorage.setItem("agents.lastWork", JSON.stringify(this.lastWork));
-        }
+        this.trackFinished();
         // Pi's model, thinking level and context: its footer, per terminal.
         const pi = {};
         for (const a of agents()) {
@@ -853,10 +947,13 @@ export default class Spaces extends View {
               models[m.id] = { name: (m.name ?? m.id).replace(/\s*\(local\)$/i, ""), port };
             }
         } catch {}
-        // Servers here for those models: running (pid by port), and their effort.
-        const effort = {}, up = {};
+        // Servers here for those models: running (pid by port), and their effort. Looked for
+        // every 30 s (a ps of every process); in between, the last answer stands.
+        let effort = {}, up = {};
         const ports = new Set(Object.values(models).map((m) => m.port).filter(Boolean));
-        if (ports.size) {
+        if (ports.size && now - (this.psAt ?? 0) < 30000) { effort = this.serverEffort ?? {}; up = this.serversUp ?? {}; }
+        else if (ports.size) {
+          this.psAt = now;
           const r = await exec("ps", ["-eo", "pid=,args="]).catch(() => null);
           for (const line of (r?.stdout ?? "").split("\n")) {
             const port = /--port\s+(\d+)/.exec(line)?.[1], e = /--reasoning-effort\s+(\S+)/.exec(line)?.[1];
@@ -865,6 +962,7 @@ export default class Spaces extends View {
             if (e) effort[port] = e;
           }
         }
+        if (this.infoBusy !== run) return; // overtaken while reading the rest: the newer pass publishes
         const next = JSON.stringify([info, pi, models, effort, up]);
         if (next !== JSON.stringify([this.info, this.piInfo, this.models, this.serverEffort, this.serversUp])) {
           this.info = info; this.piInfo = pi; this.models = models; this.serverEffort = effort; this.serversUp = up;
@@ -875,6 +973,26 @@ export default class Spaces extends View {
         this.shareInfo(); // Mainframe: for the Grid
       } finally { if (this.infoBusy === run) this.infoBusy = 0; }
     });
+  }
+
+  // An agent that was working and now isn't: it just finished (its "last active" time).
+  trackFinished() {
+    let finished = false;
+    for (const a of agents()) {
+      if (a.status === "working") this.wasWorking[a.address] = true;
+      else if (this.wasWorking[a.address]) { delete this.wasWorking[a.address]; this.lastWork[a.address] = Date.now(); finished = true; }
+    }
+    if (finished) {
+      const live = new Set(agents().map((a) => a.address));
+      for (const k of Object.keys(this.lastWork)) if (!live.has(k)) delete this.lastWork[k];
+      localStorage.setItem("agents.lastWork", JSON.stringify(this.lastWork));
+    }
+  }
+
+  // Whether an agent's details can be changing now: it's working, finished in the last 30 s,
+  // or has a subagent still running.
+  hot(a, now = Date.now()) {
+    return a.status === "working" || now - (this.lastWork[a.address] ?? 0) < 30000 || (this.subs?.[a.address] ?? []).some((x) => !x.done);
   }
 
   // Mainframe: what the rows know about each agent, for the Grid (mainframe-grid),
@@ -1364,7 +1482,7 @@ export default class Spaces extends View {
     const asks = {};
     for (const x of list) {
       if (x.kind === "terminal") run("terminal.kill", { terminal: x.terminal });
-      else if (x.kind === "pid") exec("kill", [String(x.pid)]).catch(() => null);
+      else if (x.kind === "pid") exec("kill", [String(x.pid)], x.on ? { on: x.on } : {}).catch(() => null); // on the agent's computer
       else (asks[x.agent] ??= []).push(x.text);
     }
     for (const [agent, items] of Object.entries(asks))
@@ -1733,13 +1851,15 @@ export default class Spaces extends View {
       const order = x.kind === "cron" ? `scheduled prompt ${x.id}: CronDelete`
         : x.kind === "wakeup" ? "scheduled wakeup: ScheduleWakeup with stop: true"
         : `background ${x.kind} "${x.desc}" (task id ${x.id}): TaskStop`;
-      const stop = x.kind === "cshell" ? () => exec("kill", [x.id]).catch(() => null) : () => ask(`Stop your ${order}, then tell me in one line.`);
+      // A Codex command's process is on the agent's computer: killed there, not here.
+      const on = a.address.includes("/") ? a.address.split("/")[0] : null;
+      const stop = x.kind === "cshell" ? () => exec("kill", [x.id], on ? { on } : {}).catch(() => null) : () => ask(`Stop your ${order}, then tell me in one line.`);
       // Beside its name: a scheduled prompt's schedule, a wakeup's time to go, a
       // command's kind and how long it has run.
       const what = x.kind === "cron" ? facts(short(x.schedule ?? "").replace(/^./, (ch) => ch.toLowerCase()))
         : x.kind === "wakeup" ? facts("wakeup", span(Math.max(0, +x.schedule - now)))
         : facts(x.kind === "cshell" ? "command" : x.kind, x.start && ranFor(now - x.start));
-      return row(id, key, x.kind === "cshell" ? { kind: "pid", pid: x.id } : { kind: "ask", agent: a.address, text: order })
+      return row(id, key, x.kind === "cshell" ? { kind: "pid", pid: x.id, on } : { kind: "ask", agent: a.address, text: order })
         .on_mouse_down("left", (e, cx) => this.subClick(e, cx, key, () => x.output ? this.view(x.output, a.address, "output-view.sh", [x.output, x.desc], cx, x.desc, e)
           // A scheduled prompt or wakeup: itself, in place (note-view.sh): when, whose, what.
           : cron ? this.view(`note-${x.kind}-${x.id}`, a.address, "note-view.sh", [
@@ -1783,24 +1903,34 @@ export default class Spaces extends View {
   }
 
   // Each shell's screen (here or on a connected computer), for its last prompt line. Only what changed is shared.
+  // Read while the desk shows (its rows and the tab bar use them; not on the Grid or with the
+  // window hidden), each shell when its title changed or every 16 s.
   readCommands(cx) {
-    if (this.reading || !this.frame) return;
+    if (this.reading || !this.frame || window()?.visible === false) return;
+    const deck = find(layout(), "deck");
+    if (deck?.active && deck.active !== "desktop") return;
     // Here, and on other computers that are connected (read over Herdr's link).
     const up = new Set(this.machines.filter((m) => m.state === "connected").map((m) => m.name));
     const reachable = new Set(this.frame.sp.filter((s) => !s.machine || up.has(s.machine)).flatMap((s) => (s.tabs ?? []).map((t) => t.id)));
-    const shells = this.frame.ps.filter((p) => p.terminal && reachable.has(p.tab) && !this.frame.byPane.get(p.pane));
+    const now = Date.now();
+    this.readAt ??= {};
+    const shells = this.frame.ps.filter((p) => p.terminal && reachable.has(p.tab) && !this.frame.byPane.get(p.pane))
+      .filter((p) => { const was = this.readAt[p.terminal]; return !was || was.title !== p.title || now - was.at > 16000; });
     if (!shells.length) return;
     this.reading = true;
     cx.spawn(async (cx) => {
       let changed = false;
       for (const p of shells) {
         const r = await hc(["read", p.terminal, "--lines", "200"]).catch(() => null);
+        // A read that failed is tried again at the next tick.
+        if (r?.code === 0) this.readAt[p.terminal] = { title: p.title, at: Date.now() }; else delete this.readAt[p.terminal];
         const lines = (r?.stdout ?? "").split("\n").map((l) => /^\s*\u276f\s+(\S.*?)\s*$/.exec(l)?.[1]).filter(Boolean);
         const last = lines[lines.length - 1];
         if (last && last !== this.lastCmd[p.terminal]) { this.lastCmd[p.terminal] = last; changed = true; }
       }
       const live = new Set(this.frame.ps.map((p) => p.terminal));
       for (const t of Object.keys(this.lastCmd)) if (!live.has(t)) { delete this.lastCmd[t]; changed = true; }
+      for (const t of Object.keys(this.readAt)) if (!live.has(t)) delete this.readAt[t];
       if (changed) setShared("terminals.last", { ...this.lastCmd });
       this.reading = false;
       if (changed) cx.notify();

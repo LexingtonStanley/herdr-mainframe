@@ -46,6 +46,13 @@ const GUIDE = (key) => [
   ["Blender", "mods/mainframe-blender/blender.svg", [
     `Watch a Blender MCP viewport beside the terminal${key(`${TABS}.blender`)}. Inspect objects, materials and scene changes. Connection selects a local or forwarded port and can enable MCP command timings.`,
   ]],
+  ["Resources", "mods/mainframe-resources/resources.svg", [
+    `CPU, temperatures, memory, GPUs and drives for this computer and every one it's connected to${key(`${TABS}.resources`)}. It reads them only while its panel is open.`,
+  ]],
+  ["Servers", "mods/mainframe-web/globe.svg", [
+    `Every dev server serving pages right now, on this computer and each connected one, as a card with a picture of it${key(`${TABS}.servers`)}. Click a card to open it in your browser. Pin keeps a card even while its server is down; you can also pin a port by typing it.`,
+    "A server on another computer that listens only on its localhost opens through an ssh tunnel, which stays while Herdr runs. The pictures are taken with Chrome, Chromium, Edge or Brave, running out of sight while the panel shows.",
+  ]],
   ["The bar", `${ICONS}/panel-right.svg`, [
     "The buttons are in three groups: what the main area shows, the side panels, the wider tools. When the tabs need the room the groups go down to icons, from the right; hover one for its name and key.",
   ]],
@@ -66,6 +73,8 @@ const KEYS = [
   ["Blender viewport", `${TABS}.blender`],
   ["Pull requests", `${TABS}.prs`],
   ["Usage", `${TABS}.usage-panel`],
+  ["Resources", `${TABS}.resources`],
+  ["Servers", `${TABS}.servers`],
   ["Switch between recent agents", `${SIDE}.switcher`],
   ["Close this tab", `${SIDE}.close-tab`, "tab.close"],
   ["Close this pane", `${SIDE}.close-pane`, "pane.close"],

@@ -367,7 +367,7 @@ export default class Grid extends View {
     if (this.view === "reader") {
       this.reader = new Reader();
       if (!checking()) cx.timer.every(1500, cx => {
-        if (showing() === "grid" && dockOpen()) this.reader.refresh(shared(VIEW), cx);
+        if (window()?.visible !== false && showing() === "grid" && dockOpen()) this.reader.refresh(shared(VIEW), cx);
       });
       return;
     }

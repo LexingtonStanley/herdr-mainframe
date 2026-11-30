@@ -36,9 +36,16 @@ export default class Asks extends View {
       const ask = readState().asks.find((a) => a.id === this.other); if (ask && text) this.sendText(ask, text, cx);
     });
     this.config = null;
-    const config = (cx) => cx.spawn(async (cx) => { this.config = await loadConfig(); cx.notify(); });
+    const config = (cx) => cx.spawn(async (cx) => {
+      const next = await loadConfig();
+      const previous = this.config, keys = Object.keys(next);
+      if (previous && keys.length === Object.keys(previous).length &&
+          keys.every(key => JSON.stringify(next[key]) === JSON.stringify(previous[key]))) return;
+      this.config = next;
+      cx.notify();
+    });
     config(cx);
-    cx.timer.every(30000, (cx) => { config(cx); cx.notify(); });
+    cx.timer.every(30000, config);
     // Key commands ("asks.accept" in keys.json): accept answers the newest waiting ask in the
     // shown space with the option its agent recommends (or the first, for an approval).
     cx.spawn(async (cx) => {
