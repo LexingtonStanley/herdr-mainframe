@@ -1,6 +1,6 @@
 # Mainframe
 
-A [Herdr](https://herdr.dev) layout for running many coding agents on several computers: a desk with every agent in the sidebar, and the Grid, where each agent stands in its room with what it is doing. Both screens follow your theme. It comes with Cyan Matrix.
+All your coding agents, on all your computers, as a pixel city you can type into. Mainframe is a [Herdr](https://herdr.dev) layout with two screens: the Grid, where every agent stands in a room of a tower, one tower per computer, showing what it's doing; and the desk, with every agent in the sidebar and one side panel for everything else. Both follow your theme, and it comes with Cyan Matrix.
 
 ![Mainframe](preview.png)
 

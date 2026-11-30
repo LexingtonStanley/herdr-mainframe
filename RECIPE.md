@@ -1,6 +1,6 @@
 # Mainframe
 
-A Herdr layout for running many coding agents on several computers. One screen is a desk: every space and agent in a sidebar, each agent with a pixel character of its own, tabs and terminal panes in the middle, and one side panel that turns into Asks, Files, Changes, To-do, Timeline, an agents graph, PR review, usage, each computer's resources, or your dev servers. The other screen is the Grid: every agent standing in a room of a tower, one tower per computer, with its status, model, context used and task, the agents it started linked to it by colour, and a dock beside the towers where a clicked agent's session opens as a live terminal. Both screens take every colour from the theme, and the layout comes with Cyan Matrix, a theme whose panels match its terminals.
+All your coding agents, on all your computers, as a pixel city you can type into. On the Grid every agent stands in a room of a tower, one tower per computer, with its own character, status, model, task and how full its context is. Click one and its terminal opens beside the towers. At the desk, one side panel turns into Asks, Files, Changes, To-do, Timeline, PR review, usage, every machine's CPU and GPUs, or a preview of every dev server you're running. Follows your theme.
 
 ![Mainframe](preview.png)
 
