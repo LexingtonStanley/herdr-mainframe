@@ -34,6 +34,8 @@ const EMERGENCE = [
   ["usage-panel", "Usage", "mods/mainframe-tabs/usage.svg", 760],
   // CPU, temperatures, memory, GPU and storage for each computer (mainframe-resources; issue #6).
   ["resources", "Resources", "mods/mainframe-resources/resources.svg", 420],
+  // Dev servers as cards with a picture of each; a card opens in your browser (mainframe-web).
+  ["servers", "Servers", "mods/mainframe-web/globe.svg", 380],
 ];
 const WIDTH = { "files-browser": 368, files: 368, changes: 368, todos: 368, prompts: 368, asks: 368, ...Object.fromEntries(EMERGENCE.map(([id, , , px]) => [id, px])) };
 
@@ -377,7 +379,7 @@ export default class Tabs extends View {
         timelineOn ? side("prompts", "Timeline", "mods/over9k-prompts/timeline.svg", "Your prompts to this agent, in order") : null,
       ].filter(Boolean),
       // Emergence's panels: the agents graph, PR review, usage; and the computers' resources.
-      EMERGENCE.filter(([id]) => find(body, id)).map(([id, label, icon]) => side(id, label, icon, `${{ graph: "Agents and their sub-agents, as a graph", blender: "Watch Blender's viewport, scene and MCP activity", prs: "Pull requests to review", "usage-panel": "Tokens and cost, by agent and day", resources: "CPU, temperatures, memory, GPU and storage, for each computer" }[id]}${keyHint(`${MOD}.${id}`)}`)),
+      EMERGENCE.filter(([id]) => find(body, id)).map(([id, label, icon]) => side(id, label, icon, `${{ graph: "Agents and their sub-agents, as a graph", blender: "Watch Blender's viewport, scene and MCP activity", prs: "Pull requests to review", "usage-panel": "Tokens and cost, by agent and day", resources: "CPU, temperatures, memory, GPU and storage, for each computer", servers: "Your dev servers, with a picture of each. Click one to open it in your browser" }[id]}${keyHint(`${MOD}.${id}`)}`)),
     ];
     // How many groups go down to icons (0: none; 1: the tools; 2: the panels too; 3: all), so
     // the tabs keep room: about 130px each, up to 60% of the bar.

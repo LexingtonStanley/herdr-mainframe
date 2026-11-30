@@ -10,8 +10,9 @@ A [Herdr](https://herdr.dev) layout for running many coding agents on several co
 - **Crew cards:** children without panes have their own places beside their parent, three to a bunk. Click a terminal-backed child to type to it, or a transcript-only child to read its task and recent messages. Click a status count to visit the next match; `?` shows the Grid controls.
 - **Blender** (`Ctrl+Shift+B`): watch the 3D viewport beside the terminal. Inspect objects, dimensions, geometry, materials and modifiers; see what changed between snapshots and, optionally, which MCP commands ran.
 - **Resources** (`Ctrl+Shift+M`): CPU with its recent history, temperatures, memory and swap, GPUs and drives, for this computer and every one it's connected to: Linux, macOS and Windows. It reads them only while it's open, using what each system already has (`nvidia-smi` too, if it's there).
+- **Servers** (`Ctrl+Shift+S`): every dev server serving pages right now, on this computer and every one it's connected to, as a card with a picture of its page. Click a card to open it in your browser; one on another computer that only listens on its own `localhost` opens through an ssh tunnel. Pin keeps a card even while its server is down. The pictures are taken with Chrome, Chromium, Edge or Brave, run headless while the panel shows.
 - **44 characters.** Each agent gets one and keeps it, on its sidebar row, its tab and in the Grid.
-- **One bar for everything:** Asks, Files, Changes, To-do, Timeline, an agents graph, PR review, usage and resources, in groups at the right end that shrink to icons when the tabs need room, and scroll sideways when the window is too narrow for them all.
+- **One bar for everything:** Asks, Files, Changes, To-do, Timeline, an agents graph, PR review, usage, resources and servers, in groups at the right end that shrink to icons when the tabs need room, and scroll sideways when the window is too narrow for them all.
 - **A sidebar that reads cleanly:** Over9k's, with rows that show what fits whole.
 - **Help & options** in the sidebar's footer: a guide, your keys, and four options.
 
@@ -27,7 +28,7 @@ Ask an agent in Herdr: "add the layout at herdr.dev/layouts/LexingtonStanley/her
 
 By hand: copy the same things (move each mod folder in whole), then press `Ctrl+Shift+L` until Mainframe shows.
 
-It runs `git`, `python3` and shell scripts, and `gh` or `glab` if you have them. Linux and macOS; on Windows the sidebar does less.
+It runs `git`, `python3` and shell scripts, and `gh` or `glab` if you have them. Servers needs Chrome (or Chromium, Edge or Brave) and `curl`. Linux and macOS; on Windows the sidebar does less.
 
 ### Updates
 
