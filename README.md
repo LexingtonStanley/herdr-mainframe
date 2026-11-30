@@ -16,11 +16,11 @@ All your coding agents, on all your computers, as a pixel city you can type into
 - **A sidebar that reads cleanly:** Over9k's, with rows that show what fits whole.
 - **Help & options** in the sidebar's footer: a guide, your keys, and four options.
 
-| The desk with Blender open | The Grid with crew cards |
+| The desk, with the Agents panel open | The Grid, with an agent open in the dock |
 |---|---|
 | ![The desk](shots/desk.png) | ![The Grid](shots/grid.png) |
 
-The agents and projects in these pictures are made up.
+The projects and computers in these pictures are made up. The agents are real Claude Code, Codex and OpenCode sessions working on them.
 
 ## Install
 
