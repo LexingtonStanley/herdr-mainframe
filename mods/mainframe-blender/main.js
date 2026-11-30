@@ -1,14 +1,26 @@
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState } from "gpui-base";
-import { appHome, checking, exec, layout, theme } from "herdr";
+import { appHome, checking, exec, layout, theme, props, window as herdrWindow } from "herdr";
 
 const MOD = "mainframe-blender";
-function find(node, id) {
-  if (node?.id === id) return node;
-  for (const child of node?.children ?? []) {
-    const found = find(child, id);
+// Follow selected stack children and skip hidden ancestors, including the sidebar panel.
+function visibleNode(node, id) {
+  if (!node || node.hidden) return null;
+  if (node.id === id) return node;
+  const children = node.children ?? [];
+  if (node.type === "stack") return visibleNode(node.active ? children.find(c => c.id === node.active) : children[0], id);
+  for (const child of children) {
+    const found = visibleNode(child, id);
     if (found) return found;
   }
+  return null;
+}
+
+function panelShows(block) {
+  const deck = visibleNode(layout(), "deck");
+  if (deck?.active !== "desktop") return false;
+  const body = visibleNode(visibleNode(deck, "panel"), "panel-body");
+  return body?.active === block && body.children.some(c => c.id === block && !c.hidden);
 }
 const stamp = ms => new Date(ms).toTimeString().slice(0, 8);
 const words = value => String(value ?? "").replace(/_/g, " ").toLowerCase();
@@ -31,15 +43,17 @@ export default class Blender extends View {
     this.width = 510;
     this.changes = [];
     this.last = 0;
+    this.retry = 0;
     this.due = 0;
     if (!checking()) cx.timer.every(500, cx => {
-      if (this.shown() && !this.paused && Date.now() >= this.due) this.refresh(cx);
+      // Command recording follows the visible viewport. The probe releases its observer after 12 s.
+      if (!this.shown()) { this.due = this.retry = 0; return; }
+      if (!this.paused && Date.now() >= this.due) this.refresh(cx);
     });
   }
   shown() {
-    const root = layout();
-    return find(root, "deck")?.active === "desktop" && !find(root, "panel")?.hidden &&
-      find(root, "panel-body")?.active === "blender";
+    if (herdrWindow()?.visible === false) return false;
+    return Boolean(props()?.overlay) || panelShows("blender");
   }
   connect(cx) {
     const value = this.portInput.value().trim();
@@ -50,7 +64,7 @@ export default class Blender extends View {
       this.data = null; this.previousFrame = null; this.last = 0; this.changes = []; this.selected = null;
     }
     this.port = value; localStorage.setItem("port", value);
-    this.invalid = null; this.setup = false; this.paused = false; this.due = 0;
+    this.invalid = null; this.setup = false; this.paused = false; this.due = this.retry = 0;
     this.refresh(cx); cx.notify();
   }
   refresh(cx) {
@@ -81,8 +95,10 @@ export default class Blender extends View {
         if (this.port === port) this.error = String(e.message ?? e).slice(0, 300);
       } finally {
         this.busy = false;
-        this.due = Date.now() + (this.error ? 4000 : 1400);
-        cx.notify();
+        const shown = this.shown();
+        this.retry = shown && this.error ? Math.min(30000, this.retry ? this.retry * 2 : 4000) : 0;
+        this.due = shown && this.port === port && this.track === track ? Date.now() + (this.retry || 1400) : 0;
+        if (shown) cx.notify();
       }
     });
   }

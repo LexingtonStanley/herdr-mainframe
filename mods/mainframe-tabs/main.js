@@ -118,7 +118,18 @@ export default class Tabs extends View {
       }
       localStorage.setItem("nvimWidths", "1");
     }
-    const config = (cx) => cx.spawn(async (cx) => { this.engine.config = await loadConfig(); this.engine._backend = undefined; this.engine._codex = undefined; cx.notify(); });
+    // The classifier is looked for again after each reread (lazily: only when a turn needs it),
+    // so a CLI installed later is found; a redraw only when the config changed.
+    const config = (cx) => cx.spawn(async (cx) => {
+      const next = await loadConfig();
+      const previous = this.engine.config, keys = Object.keys(next);
+      this.engine._backend = undefined;
+      this.engine._codex = undefined;
+      if (previous && keys.length === Object.keys(previous).length &&
+          keys.every(key => JSON.stringify(next[key]) === JSON.stringify(previous[key]))) return;
+      this.engine.config = next;
+      cx.notify();
+    });
     config(cx);
     cx.timer.every(30000, config);
     cx.timer.every(1000, (cx) => this.engine.tick(cx));

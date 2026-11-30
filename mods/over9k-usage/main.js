@@ -27,7 +27,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { theme, exec, home, appHome, run, shared, setShared, layout, notify, readTextFile, machines } from "herdr";
+import { theme, exec, home, appHome, run, shared, setShared, layout, notify, readTextFile, machines, window } from "herdr";
 
 const BLOCK = "usage";
 // Is this copy the Over9k layout's (its "usage" block above the footer)? Else it
@@ -35,6 +35,20 @@ const BLOCK = "usage";
 function inLayout() {
   const find = (n) => n && (n.id === BLOCK && n.content?.mod === "over9k-usage" ? n : (n.children ?? []).map(find).find(Boolean));
   return Boolean(find(layout()));
+}
+// Whether it's on screen: the window up, and its block on the layout's shown path (each stack's
+// active child, nothing hidden on the way). A copy whose block isn't in the layout counts as shown.
+function onScreen() {
+  if (window()?.visible === false) return false;
+  const root = layout(), mine = (n) => n?.content?.mod === "over9k-usage";
+  const has = (n) => Boolean(n && typeof n === "object" && (mine(n) || (n.children ?? []).some(has)));
+  const shown = (n) => {
+    if (!n || typeof n !== "object" || n.hidden) return false;
+    if (mine(n)) return true;
+    const kids = n.children ?? [];
+    return n.type === "stack" ? shown(kids.find((c) => c?.id === n.active) ?? (n.active ? null : kids[0])) : kids.some(shown);
+  };
+  return !has(root) || shown(root);
 }
 const ROW = 28, LIMIT = 20, TABS = 26, GRAPH = 72;
 
@@ -96,8 +110,7 @@ function spendIn(days, n) {
 }
 
 async function readJson(path) {
-  const r = await exec("cat", [path]).catch(() => null);
-  try { return r?.code === 0 ? JSON.parse(r.stdout) : null; } catch { return null; }
+  try { return JSON.parse(await readTextFile(path)); } catch { return null; }
 }
 
 export default class Usage extends View {
@@ -110,11 +123,16 @@ export default class Usage extends View {
     this.open = new Set(shared("over9k.usageOpen") ?? []);
     this.picked = shared("over9k.usageHeadline") ?? {};
     this.height = 0;
+    // Every 30 s while it's on screen (each look is a few processes here and one on each
+    // connected computer); back on screen after longer, within 5 s.
     cx.spawn(async (cx) => {
-      for (;;) {
-        await this.load(cx);
-        cx.notify();
-        await cx.sleep(30000);
+      for (let at = 0; ;) {
+        if (Date.now() - at >= 30000 && onScreen()) {
+          await this.load(cx);
+          at = Date.now(); // 30 s from when a look ends
+          cx.notify();
+        }
+        await cx.sleep(5000);
       }
     });
   }

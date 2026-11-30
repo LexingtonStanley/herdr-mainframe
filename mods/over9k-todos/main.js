@@ -39,7 +39,23 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { agentTask } from "./agent-name.js";
-import { theme, exec, home, appHome, spaces, focused, shared, readTextFile, writeTextFile, watchFolder, knownAgents, run, notify, panes, hc, agents, setShared } from "herdr";
+import { theme, exec, home, appHome, spaces, focused, shared, readTextFile, writeTextFile, watchFolder, knownAgents, run, notify, panes, hc, agents, setShared, layout, window } from "herdr";
+
+// Whether the To-do panel is on screen: the window up, and a block showing this mod on the
+// layout's shown path (each stack's active child, nothing hidden on the way), in whatever
+// layout holds it. A copy whose block isn't in the layout (a dialog) counts as shown.
+function onScreen() {
+  if (window()?.visible === false) return false;
+  const root = layout(), mine = (n) => n?.content?.mod === "over9k-todos";
+  const has = (n) => Boolean(n && typeof n === "object" && (mine(n) || (n.children ?? []).some(has)));
+  const shown = (n) => {
+    if (!n || typeof n !== "object" || n.hidden) return false;
+    if (mine(n)) return true;
+    const kids = n.children ?? [];
+    return n.type === "stack" ? shown(kids.find((c) => c?.id === n.active) ?? (n.active ? null : kids[0])) : kids.some(shown);
+  };
+  return !has(root) || shown(root);
+}
 
 // Python 3 runs as "python3", else "python" (as on Windows): found once.
 let PY = null;
@@ -452,9 +468,19 @@ export default class Todos extends View {
       }
     });
     cx.timer.every(1000, (cx) => this.findHere(cx));
-    // A list on another computer can't be watched: read again every 5s.
-    cx.timer.every(5000, (cx) => { if (HERE.machine) cx.spawn(async (cx) => this.loadThere(cx)); });
-    cx.timer.every(15000, (cx) => { this.checkRule(cx); cx.notify(); }); // "today", overdue, TODO.md re-read, the rule
+    // While the panel shows: a list on another computer (it can't be watched) read again every
+    // 5 s, one read at a time; "today", overdue, the TODO.md re-read and the rule every 15 s.
+    // Shown again: both at once.
+    cx.timer.every(1000, (cx) => {
+      const shown = onScreen(), now = Date.now();
+      if (shown && !this.wasShown) this.thereAt = this.ruleAt = 0;
+      this.wasShown = shown;
+      if (!shown) return;
+      if (now - (this.ruleAt ?? 0) >= 15000) { this.ruleAt = now; this.checkRule(cx); cx.notify(); }
+      // (Here, not another computer: once more after a read that was cut short, which drops the other's list.)
+      if ((!HERE.machine && this.thereAt !== 0) || this.reading || now - (this.thereAt ?? 0) < 5000) return;
+      cx.spawn((cx) => this.readThere(cx));
+    });
     this.ruleOk = true; // agents have the to-do rule (CLAUDE.md); off: a hint offers to set it up
     this.checkRule(cx);
     this.startFor = null; // the to-do whose agent choices show
@@ -486,15 +512,25 @@ export default class Todos extends View {
     cx.notify();
   }
 
+  // The remote list, one read at a time (the 5 s timer and a move both ask for it). One asked
+  // for while another is under way (maybe for the old place) is read again at the next tick.
+  async readThere(cx) {
+    if (this.reading) { this.thereAt = 0; return; }
+    this.reading = true; this.thereAt = Date.now();
+    try { await this.loadThere(cx); } finally { this.reading = false; }
+  }
+
   // The list of the project you're in, when that's on another computer (the
   // only one read from there); any other computer's is dropped.
   async loadThere(cx) {
     const m = HERE.machine, folder = HERE.folder, key = m && keyOf(folder);
     const raw = m ? (await exec("sh", ["-c", THERE_READ, "sh", slugOf(folder)], onM(m)).catch(() => null))?.stdout || null : null;
     if (m !== HERE.machine || folder !== HERE.folder) return; // moved on meanwhile
-    for (const k of Object.keys(this.lists)) if (this.lists[k].machine && k !== key) delete this.lists[k];
+    let dropped = false;
+    for (const k of Object.keys(this.lists)) if (this.lists[k].machine && k !== key) { delete this.lists[k]; dropped = true; }
     const was = key && this.lists[key];
-    if (!key || raw === (was?.raw ?? null)) return cx.notify();
+    // The same as before: a redraw only if another computer's list went.
+    if (!key || raw === (was?.raw ?? null)) { if (dropped) cx.notify(); return; }
     const p = raw && parse(raw);
     if (p?.folder) {
       this.lists[key] = { ...p, raw, machine: m };
@@ -537,6 +573,8 @@ export default class Todos extends View {
   findHere(cx) {
     const f = focused(), s = spaces().find((x) => x.active);
     if (f?.agent || (f?.terminal && agents().some((a) => a.address === f.terminal))) this.lastAgent = f.agent ?? f.terminal;
+    // The project is worked out while the panel shows (shown again after a move: then).
+    if (!onScreen()) return;
     // A space on another computer: the project is worked out there, and its home
     // (printed second) counts as no project, as home does here.
     const m = s?.machine ?? null;
@@ -553,7 +591,7 @@ export default class Todos extends View {
       this.here = here;
       HERE.folder = m ? here : null;
       HERE.machine = m && here ? m : null;
-      await this.loadThere(cx);
+      await this.readThere(cx);
       cx.notify();
     });
   }
@@ -572,7 +610,7 @@ export default class Todos extends View {
     const m = machineOf(slug);
     if (m) {
       const r = await exec("sh", ["-c", THERE_WRITE, "sh", slugOf(folder), text, old ?? "", old != null ? "1" : ""], onM(m)).catch(() => null);
-      if (r?.code !== 0) return this.loadThere(cx); // changed there meanwhile: show theirs
+      if (r?.code !== 0) return this.readThere(cx); // changed there meanwhile: show theirs
       this.lists[slug] = { folder, items, skipped, opts, raw: text, machine: m };
       if (opts.sync) SYNCED.add(folder); else SYNCED.delete(folder);
       return cx.notify();
