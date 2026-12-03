@@ -2368,7 +2368,10 @@ export default class Spaces extends View {
     try {
       // No optional locks: a status that touched the index would wake the watch again.
       // Writes nothing under .git (index lock, fsmonitor cookie): watch() would wake on it.
-      const r = await exec("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain=v2", "--branch", "--untracked-files=all"], { cwd, on });
+      // Untracked "normal", not "all": a new folder is one line, as plain `git status` shows it.
+      // With "all" every untracked file is a line, and on another machine the whole answer
+      // crosses the link: a repo with 95k untracked files sent 9 MB per agent, per look.
+      const r = await exec("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain=v2", "--branch", "--untracked-files=normal"], { cwd, on });
       if (r.code !== 0) {
         // Only git's own "no" is remembered as no repo; anything else is asked again.
         if (!/not a git repository/i.test(r.stderr)) this.unsure.add(key);
@@ -2630,7 +2633,7 @@ export default class Spaces extends View {
       .when(Boolean(text), (el) => el.child(div().min_w(0).truncate().child(text)));
   }
 
-  // Next to the name (after its GitHub icon), each a button: uncommitted files
+  // Next to the name (after its GitHub icon), each a button: uncommitted changes
   // (shows Changes), commits not pushed (push, on a second click), commits to
   // pull (pull, fast-forward only), open pull requests, open issues and stars
   // (each opens its page on GitHub; issues and stars only on a repo you can
@@ -2639,7 +2642,7 @@ export default class Spaces extends View {
   counts(g, t, show) {
     const out = [], o = this.frame.options;
     if (o.dirty && g.dirty > 0) out.push(this.action(div().id(`dirty-${g.repo}`).text_color(t.ansi3), g, t,
-      `See ${plural(g.dirty, "uncommitted file")}`, show).child(String(g.dirty)));
+      `See ${plural(g.dirty, "uncommitted change")}`, show).child(String(g.dirty)));
     if (o.sync && g.ahead > 0) {
       const can = this.canPush(g);
       const armed = this.armed?.repo === g.repo;
