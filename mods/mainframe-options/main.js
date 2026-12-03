@@ -5,7 +5,8 @@
 //   Options  this layout's own switches, saved in shared "mainframe.options" as they change
 //   Updates  a newer Mainframe on GitHub, and Update now (updates.js, update.py)
 // The sidebar's rows, the usage rows, the To-do panel and the Timeline are Over9k's: their options
-// stay in Over9k's own dialog, which the last row on the left opens.
+// stay in Over9k's own dialog, which the last row on the left opens. The header's Star on GitHub
+// opens Mainframe's repo.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { props, closeOverlay, openOverlay, theme, shared, setShared, keys, fonts, window, layouts, notify, checking } from "herdr";
@@ -260,6 +261,10 @@ export default class Options extends View {
       .child(v_flex().flex_1().min_w(0).h_full()
         .child(h_flex().h(46).flex_none().px(18).items_center().border_b(1).border_color(t.border)
           .child(div().flex_1().text_size(14).font_semibold().child(`${NAME} ${this.page}`))
+          .child(h_flex().id("star-github").h(26).px(9).mr(6).gap(6).flex_none().items_center().rounded(6).cursor_pointer()
+            .text_size(12).text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
+            .on_click((_e, cx) => cx.open_url(`https://${REPO}`))
+            .child(svg("mods/mainframe-options/star.svg").size(13).flex_none()).child("Star on GitHub"))
           .child(div().id("close").size(26).flex_none().rounded(6).flex().items_center().justify_center().cursor_pointer().text_color(t.muted)
             .hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(close).child(svg("mods/pane/close.svg").size(13))))
         .child(div().id("page").flex_1().min_h(0).overflow_y_scrollbar().child(div().px(18).py(14).child(body))));
