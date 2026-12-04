@@ -1610,7 +1610,18 @@ export default class Spaces extends View {
   // an agent started) the most specific folder on its computer holding its own:
   // an open space's, or a pinned project's that has none (Not open: { id, folder,
   // machine, project }, its row then lifted into the list, lifted()).
+  // Mainframe: worked out once a terminal a render (this.frame.ws). lifted() and
+  // visitorRows() ask it about every agent-started terminal for each not-open
+  // project and each space, and each answer walks the spaces and projects: with a
+  // few dozen helpers running the All view passed Herdr's ~50 ms ("This view could
+  // not be re-rendered … interrupted", in workSpace), now and then, as helpers came and went.
   workSpace(address) {
+    const ws = (this.frame.ws ??= new Map());
+    if (!ws.has(address)) ws.set(address, this.placeOf(address));
+    return ws.get(address);
+  }
+
+  placeOf(address) {
     const p = this.frame.ps.find((x) => x.terminal === address);
     if (p) {
       // One listed under a worktree's row (assign) counts as there.
@@ -1642,7 +1653,12 @@ export default class Spaces extends View {
 
   // Those of them something an agent started works in now (elsewhere than that
   // agent): listed with the spaces while it does, what works there under it.
+  // Once a render per computer (this.frame.lifted): the list and its Not open both ask.
   lifted(m) {
+    return ((this.frame.lifted ??= {})[m ?? ""] ??= this.liftedNow(m));
+  }
+
+  liftedNow(m) {
     const live = (this.frame.terms ?? []).filter((k) => k.parent && k.state === "live" && (k.address.includes("/") ? k.address.split("/")[0] : null) === m
       && !this.frame.ps.some((p) => p.terminal === k.address));
     // On another computer, also one an agent here (or its subagent) is ssh'd into.
@@ -1652,10 +1668,13 @@ export default class Spaces extends View {
       ...Object.values(this.sshTo ?? {}).filter((e) => e.self && e.to === m && e.at === this.sshSeen),
       ...Object.entries(this.subSsh ?? {}).filter(([k, v]) => v.to === m && this.subs?.[k.split("|")[0]]?.some((x) => x.id === k.split("|")[1] && !x.done)).map(([, v]) => v),
     ].flatMap((e) => (e.paths ?? []).map(full));
-    return this.closedOn(m).filter((d) => {
-      const id = m ? `r:${m}:${d}` : `c:${d}`;
-      return live.some((k) => this.workSpace(k.address)?.id === id && this.workSpace(k.parent)?.id !== id) || sshed.some((x) => inside(x, d));
-    });
+    // Where each works when that isn't where its agent does, once each (not once a project).
+    const away = new Set();
+    for (const k of live) {
+      const id = this.workSpace(k.address)?.id;
+      if (id && id !== this.workSpace(k.parent)?.id) away.add(id);
+    }
+    return this.closedOn(m).filter((d) => away.has(m ? `r:${m}:${d}` : `c:${d}`) || sshed.some((x) => inside(x, d)));
   }
 
   // A helper (hc run) goes by its `task` label, what the agent that started it wrote
