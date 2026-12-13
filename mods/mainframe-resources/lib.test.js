@@ -2,7 +2,7 @@ import { expect, mock, test } from "bun:test";
 import { bytes, machineList, panelShown, parseSample, platform, up, encodeCommand } from "./lib.js";
 
 const fixture = name => Bun.file(new URL(`fixtures/${name}.json`, import.meta.url)).text();
-const linux = await fixture("linux"), windows = await fixture("windows"), mac = await fixture("macos");
+const linux = await fixture("linux"), windows = await fixture("windows"), mac = await fixture("macos"), vm = await fixture("proxmox-vm");
 
 test("captured Linux sample and consecutive CPU ticks (iowait included in idle)", () => {
   const first = parseSample(linux), next = JSON.parse(linux);
@@ -263,4 +263,15 @@ test("encodeCommand: PowerShell's UTF-16LE base64", () => {
   expect(encodeCommand("dir")).toBe("ZABpAHIA");
   expect(encodeCommand("Get-Date")).toBe("RwBlAHQALQBEAGEAdABlAA==");
   expect(encodeCommand('"a"\n°')).toBe(btoa(String.fromCharCode(...[...'"a"\n°'].flatMap(c => [c.charCodeAt(0) & 255, c.charCodeAt(0) >> 8]))));
+});
+
+test("Proxmox VM: no sensor of its own, its host's package temperature, labelled with the host", () => {
+  const s = parseSample(vm);
+  expect(s.packageTemp).toBeNull();
+  expect(s.hostTemp).toEqual({ host: "henry", celsius: 76 });
+  const raw = JSON.parse(vm);
+  expect(parseSample(JSON.stringify({ ...raw, packageTemp: 55 })).hostTemp).toBeNull();
+  expect(parseSample(JSON.stringify({ ...raw, hostTemp: { host: "henry", celsius: 900 } })).hostTemp).toBeNull();
+  expect(parseSample(JSON.stringify({ ...raw, hostTemp: { host: "", celsius: 60 } })).hostTemp).toBeNull();
+  expect(parseSample(linux).hostTemp).toBeNull();
 });

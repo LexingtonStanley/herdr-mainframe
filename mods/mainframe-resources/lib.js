@@ -43,8 +43,12 @@ export function parseSample(stdout, previous = null) {
       if (total > 0 && idle >= 0 && idle <= total) busy = 100 * (1 - idle / total);
     }
   }
+  // A VM's own CPU has no sensor: the collector may send its host's package temperature instead.
+  const host = record(raw.hostTemp) && label(raw.hostTemp.host) && temp(raw.hostTemp.celsius) !== null ?
+    { host: label(raw.hostTemp.host), celsius: temp(raw.hostTemp.celsius) } : null;
+  const packageTemp = temp(raw.packageTemp);
   return {
-    os, hostname, uptime, packageTemp: temp(raw.packageTemp),
+    os, hostname, uptime, packageTemp, hostTemp: packageTemp === null ? host : null,
     cpu: { percent: busy, totalTicks, idleTicks, cores: number(cpu.cores, 1),
       load: list(cpu.load).slice(0, 3).map(v => number(v)).filter(v => v !== null) },
     memory: capacity(raw.memory), swap: capacity(raw.swap),
