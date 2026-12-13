@@ -16,6 +16,21 @@ Linux)
     fi
     set -- /sys/class/drm/card[0-9]*/device /sys/class/drm/card[0-9]*/device/hwmon/hwmon[0-9]* \
         /sys/class/hwmon/hwmon*/temp*_input /sys/class/thermal/thermal_zone*/temp
+    # A Proxmox VM has no CPU sensor of its own. Its host stamps its node name into the guest's
+    # SMBIOS family; the host's node exporter (port 9100 on its Tailscale address) has its package
+    # temperature. Asked only for a VM with no local sensor; awk shows it only if it finds none either.
+    vendor=$(cat /sys/class/dmi/id/sys_vendor 2>/dev/null)
+    if [ "$vendor" = QEMU ] || { command -v systemd-detect-virt >/dev/null 2>&1 && systemd-detect-virt -q --vm; }; then
+        vmhost=$(cat /sys/class/dmi/id/product_family 2>/dev/null)
+        case "$vmhost" in ''|-*|*[!A-Za-z0-9.-]*) vmhost= ;; esac
+        if [ -n "$vmhost" ] && ! grep -qs '^\(Package id\|Tctl\|Tdie\)' /sys/class/hwmon/hwmon*/temp*_label &&
+            command -v tailscale >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then
+            ip=$(tailscale ip -4 "$vmhost" 2>/dev/null | head -n 1)
+            case "$ip" in *[!0-9.]*|'') ip= ;; esac
+            [ -n "$ip" ] && vmtemp=$(curl -s --connect-timeout 1 --max-time 2 "http://$ip:9100/metrics" 2>/dev/null |
+                awk '/^node_hwmon_temp_celsius\{chip="platform_coretemp_0",sensor="temp1"\} / {print $2; exit}')
+        fi
+    fi
     ;;
 Darwin)
     cores=$(sysctl -n hw.logicalcpu)
@@ -35,7 +50,7 @@ Darwin)
     ;;
 *) exit 1 ;;
 esac
-export os host drives nvidia cores ram load boot now vm swap cpu gpu
+export os host drives nvidia vmhost vmtemp cores ram load boot now vm swap cpu gpu
 exec awk '
 function quote(s,    out,i,c) {
     out="\""
@@ -215,9 +230,12 @@ BEGIN {
     percent=uptime=packageTemp=cores="null"; memory=swap="null"
     if (ENVIRON["os"]=="Linux") {cores=0; linux()} else mac()
     driveRows()
+    hostTemp="null"
+    if (packageTemp=="null" && ENVIRON["vmhost"]!="" && (t=celsius(ENVIRON["vmtemp"],1))!="null")
+        hostTemp="{\"host\":" quote(ENVIRON["vmhost"]) ",\"celsius\":" t "}"
     printf "{\"os\":%s,\"hostname\":%s,\"uptime\":%s,",quote(ENVIRON["os"]),quote(ENVIRON["host"]),uptime
     printf "\"cpu\":{\"cores\":%s,\"percent\":%s,\"load\":[%s]",cores,percent,loads
     if (total>0) printf ",\"totalTicks\":%.0f,\"idleTicks\":%.0f",total,idle
-    printf "},\"packageTemp\":%s,\"sensors\":[%s],\"memory\":%s,\"swap\":%s,\"gpus\":[%s],\"drives\":[%s]}\n",packageTemp,temps,memory,swap,gpus,disks
+    printf "},\"packageTemp\":%s,\"hostTemp\":%s,\"sensors\":[%s],\"memory\":%s,\"swap\":%s,\"gpus\":[%s],\"drives\":[%s]}\n",packageTemp,hostTemp,temps,memory,swap,gpus,disks
     exit
 }' "$@"

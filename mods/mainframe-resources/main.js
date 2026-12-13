@@ -48,7 +48,9 @@ function snapshot(card, data, history, t) {
   card.child(cpu);
 
   const heat = section("TEMPERATURES", t);
-  heat.child(row("CPU package", data.packageTemp === null ? "not available" : degrees(data.packageTemp),
+  const host = data.hostTemp;
+  if (host) heat.child(row(`CPU package · host ${host.host}`, degrees(host.celsius), t, tone(host.celsius, t)));
+  else heat.child(row("CPU package", data.packageTemp === null ? "not available" : degrees(data.packageTemp),
     t, data.packageTemp === null ? t.muted : tone(data.packageTemp, t)));
   for (const sensor of data.sensors) heat.child(row(sensor.name, degrees(sensor.celsius), t));
   card.child(heat);
